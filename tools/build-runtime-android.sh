@@ -58,8 +58,8 @@ steps
   3. apply our android patches to the checkout (tools/runtime-android/apply-patches.py)
   4. bun run script/build.ts with OPENCODE_TARGET=linux-arm64-android -> bin/opencode
   5. verify the binary is an Android PIE: interpreter /system/bin/linker64
-  6. tools/pack-runtime.sh stage <version>     -> runtime-<version>.tar.gz + runtime-entry.json (archive sha256 + tree hash)
-  7. print the entry; publish runtime-<version>.tar.gz as a release asset (GitHub supplies its sha256 digest)
+  6. tools/pack-runtime.sh stage <version>     -> runtime-<version>.tar.gz
+  7. publish it as a release asset (GitHub supplies its sha256 digest)
 EOF
 }
 
@@ -136,6 +136,5 @@ fi
 python3 "${ROOT}/tools/extract-embedded-pty.py" "${BIN}" "${STAGE}/${VERSION}/bin/opencode-pty" 2>/dev/null || \
   echo "note: this build embeds no pty helper; the in-app terminal needs one (see README.md)" >&2
 
-ENTRY="$(bash "${ROOT}/tools/pack-runtime.sh" "${STAGE}/${VERSION}" "${VERSION}" "${ARTIFACTS}" 2>/dev/null)"
-printf '%s\n' "${ENTRY}" | tee "${ARTIFACTS}/runtime-entry.json"
+bash "${ROOT}/tools/pack-runtime.sh" "${STAGE}/${VERSION}" "${VERSION}" "${ARTIFACTS}" >/dev/null
 echo "next: publish runtime-<version>.tar.gz as a release asset and run the device regression list in README.md" >&2

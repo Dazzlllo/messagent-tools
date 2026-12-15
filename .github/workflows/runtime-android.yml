@@ -62,7 +62,6 @@ jobs:
           name: runtime-android-${{ inputs.opencode_tag }}-${{ inputs.bun_version }}
           path: |
             ${{ runner.temp }}/runtime-line/artifacts/runtime-*.tar.gz
-            ${{ runner.temp }}/runtime-line/artifacts/runtime-entry.json
           retention-days: 14
 
       - name: Publish runtime release asset
