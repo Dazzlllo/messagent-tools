@@ -15,14 +15,15 @@ Node toolchains are not built or hosted here: the app reads Node's official rele
 
 ## Automated builds
 
-Both workflows are manual (`workflow_dispatch`); nothing runs because an upstream project changed.
+The three build workflows can be started manually (`workflow_dispatch`) and are also called by the scheduled
+`upstream-watchdog`; no upstream webhook starts a build.
 
 | Workflow | Inputs | Output |
 |---|---|---|
 | `runtime-android` | `opencode_tag` (default `v2.5.1`), `bun_version` (default `1.4.5`), `publish` | builds the bionic runtime, verifies its Android ELF interpreter and packs `runtime-<ver>.tar.gz`; `publish=true` uploads it to the release `runtime-v<ver>` |
 | `sandbox-bundle` | `version` (default `2026.9`), `publish` | packs `linux-sandbox-<ver>.tar.gz` from `sandbox-bundle/`; `publish=true` uploads it to the release `sandbox-<ver>` |
 | `rootfs-archarm` | `version`, `node_version`, `upstream_fingerprint`, `publish` | downloads Arch Linux ARM aarch64 latest + official Node linux-arm64, prunes docs/firmware, packs `rootfs-archarm-<ver>.tar.gz`; `publish=true` uploads it to the release `rootfs-archarm-<ver>` |
-| `upstream-watchdog` | scheduled daily at 02:23 UTC | checks opencode's latest release (builds runtime if its release asset is absent) and Node latest (builds rootfs only when the Node version changes), then calls the two reusable build workflows |
+| `upstream-watchdog` | scheduled daily at 02:23 UTC | checks opencode's latest release (builds runtime if its release asset is absent), Node latest (rootfs rebuilds immediately on a Node change) and Arch Linux ARM latest (rootfs rebuilds after a full month only when the upstream fingerprint changes), then calls the reusable build workflows |
 
 When `publish` is false the archive is available as a GitHub Actions artifact for 14 days.
 The app reads releases through the GitHub releases API and verifies each downloaded archive
@@ -50,10 +51,15 @@ updates from re-extracting trimmed docs/locales via `NoExtract`. Headers and sha
 tooling and rolling updates remain usable. Node is placed at `/opt/node-runtime` with `/usr/local/bin` links, and
 `/etc/resolv.conf` is static because proot has no systemd-resolved.
 
-`upstream-watchdog` can be run manually with `workflow_dispatch`. Rootfs rebuilds are triggered only by a new
-Node version (the release notes record `Node: v<version>` and the node-derived fingerprint); Arch Linux ARM
-updates alone do not trigger a rebuild. The opencode watch uses the latest non-prerelease release tag and skips
-when `runtime-v<tag>` already has its asset.
+`upstream-watchdog` can be run manually with `workflow_dispatch`. Rootfs rebuilds have two triggers:
+
+- a new Node version rebuilds immediately;
+- at least one calendar month after the previous rootfs release, a changed upstream fingerprint (Arch Linux ARM
+  `Last-Modified`/`ETag` plus Node version) rebuilds to pick up Arch Linux ARM updates.
+
+A full month with an unchanged fingerprint is skipped, so the monthly check does not publish an identical
+release. The release notes record `Node: v<version>` and the same upstream fingerprint. The opencode watch uses
+the latest non-prerelease release tag and skips when `runtime-v<tag>` already has its asset.
 
 The runtime build needs `git`, `python3`, `tar`, `sha256sum`, and the pinned `bun` version (the
 workflow installs it). The bundle build needs `node`.
