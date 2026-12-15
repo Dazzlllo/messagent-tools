@@ -69,9 +69,10 @@ tar xzf "$NODE_TGZ" -C "$WORK/node"
 NODE_DIR="$(find "$WORK/node" -maxdepth 1 -mindepth 1 -type d -name 'node-v*-linux-arm64' | head -1)"
 [ -n "$NODE_DIR" ] || { echo "Node archive has no node-v*-linux-arm64 directory" >&2; exit 1; }
 
-# Keep what a container needs; drop docs, firmware, kernel modules and development-only files.
+# Trim only things a container does not use at runtime. Keep /usr/include and all shared libraries so the
+# base can still install development tooling and survive rolling updates; glibc/linux/systemd are pinned below.
 rm -rf \
-  "$ROOTFS/boot" "$ROOTFS/usr/lib/modules" "$ROOTFS/usr/lib/firmware" "$ROOTFS/usr/include" \
+  "$ROOTFS/boot" "$ROOTFS/usr/lib/modules" "$ROOTFS/usr/lib/firmware" \
   "$ROOTFS/usr/share/doc" "$ROOTFS/usr/share/man" "$ROOTFS/usr/share/info" \
   "$ROOTFS/usr/share/locale" "$ROOTFS/usr/share/i18n" "$ROOTFS/usr/share/vim" \
   "$ROOTFS/usr/share/gir-1.0" "$ROOTFS/usr/lib/systemd" "$ROOTFS/usr/lib/udev" \
@@ -79,13 +80,44 @@ rm -rf \
 rm -rf "$ROOTFS/var/cache/pacman/pkg"/* 2>/dev/null || true
 find "$ROOTFS/usr/lib" -name '*.a' -delete 2>/dev/null || true
 
-mkdir -p "$ROOTFS/opt/node-runtime" "$ROOTFS/usr/local/bin" "$ROOTFS/root" "$ROOTFS/tmp"
+mkdir -p "$ROOTFS/opt/node-runtime" "$ROOTFS/opt/node" "$ROOTFS/usr/local/bin" \
+         "$ROOTFS/root" "$ROOTFS/tmp" "$ROOTFS/var/cache/pacman/pkg" "$ROOTFS/var/lib/pacman"
 cp -a "$NODE_DIR"/. "$ROOTFS/opt/node-runtime/"
-rm -rf "$ROOTFS/opt/node-runtime/include"
-rm -f "$ROOTFS/usr/local/bin/node" "$ROOTFS/usr/local/bin/npm" "$ROOTFS/usr/local/bin/npx"
+rm -f "$ROOTFS/usr/local/bin/node" "$ROOTFS/usr/local/bin/npm" "$ROOTFS/usr/local/bin/npx" "$ROOTFS/usr/local/bin/corepack"
 ln -s /opt/node-runtime/bin/node "$ROOTFS/usr/local/bin/node"
 ln -s /opt/node-runtime/bin/npm "$ROOTFS/usr/local/bin/npm"
 ln -s /opt/node-runtime/bin/npx "$ROOTFS/usr/local/bin/npx"
+if [ -x "$ROOTFS/opt/node-runtime/bin/corepack" ]; then
+  ln -s /opt/node-runtime/bin/corepack "$ROOTFS/usr/local/bin/corepack"
+fi
+
+# Roll through the container safely: keep glibc/kernel/systemd ABI pinned, hold pacman/glibc, and stop updates from
+# re-extracting docs/locales. DisableSandbox and CheckSpace are proot compatibility settings (pacman has no Landlock
+# and cannot resolve cachedir mount points under proot's /proc).
+python3 - "$ROOTFS/etc/pacman.conf" <<'PACMANCFG'
+import sys
+path = sys.argv[1]
+lines = open(path, encoding='utf-8').read().splitlines()
+drop = ("IgnorePkg", "HoldPkg", "NoExtract", "DisableSandbox", "CheckSpace", "#CheckSpace")
+insert = [
+    "DisableSandbox",
+    "#CheckSpace   # proot cannot resolve cachedir mount points from /proc",
+    "IgnorePkg = glibc linux-aarch64 linux-api-headers systemd systemd-libs",
+    "HoldPkg = pacman glibc",
+    "NoExtract = usr/share/man/* usr/share/doc/* usr/share/locale/* usr/share/info/* usr/share/i18n/*",
+]
+out = []
+for line in lines:
+    if line.strip().startswith(drop):
+        continue
+    out.append(line)
+    if line.strip() == "[options]":
+        out.extend(insert)
+if not any(l.strip() == "[options]" for l in out):
+    out = ["[options]"] + insert + out
+open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
+PACMANCFG
+
 # proot/chroot has no netd; use a static resolver inside the guest.
 rm -f "$ROOTFS/etc/resolv.conf"
 printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$ROOTFS/etc/resolv.conf"
