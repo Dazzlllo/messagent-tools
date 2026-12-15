@@ -37,6 +37,8 @@ jobs:
         env:
           OPENCODE_TAG: ${{ inputs.opencode_tag }}
           BUN_VERSION: ${{ inputs.bun_version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash tools/build-runtime-android.sh --out "$RUNNER_TEMP/runtime-line"
 
       - name: Judge the artifact
