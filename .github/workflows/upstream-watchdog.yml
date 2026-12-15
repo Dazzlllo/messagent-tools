@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Daily upstream sentinel: opencode latest release → runtime build; Arch Linux ARM latest + Node latest
-# → rootfs build. Anything already published is skipped, so an unchanged day only runs a few API calls.
+# → rootfs build. Node changes rebuild immediately; Arch Linux ARM changes rebuild only after a full month since
+# the last rootfs release and only when the upstream fingerprint changed, so an identical monthly release is skipped.
 name: upstream-watchdog
 
 on:

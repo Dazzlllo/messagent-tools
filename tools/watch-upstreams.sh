@@ -42,8 +42,15 @@ PY
 )"
 echo "  build runtime: $BUILD_RUNTIME"
 
-echo "== upstream rootfs (Node version trigger) =="
-NODE_SUMS="$(curl -fsSL --max-time 60 https://nodejs.org/dist/latest/SHASUMS256.txt)"
+echo "== upstream rootfs (Node immediate + monthly Arch Linux ARM refresh) =="
+ALARM_URL="${ALARM_TARBALL_URL:-http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz}"
+HEADERS="$(curl -sIL --max-time 60 "$ALARM_URL" | tr -d '\r')"
+ALARM_LAST_MODIFIED="$(printf '%s\n' "$HEADERS" | grep -i '^last-modified:' | tail -1 | sed 's/^[^:]*: *//' || true)"
+ALARM_ETAG="$(printf '%s\n' "$HEADERS" | grep -i '^etag:' | tail -1 | sed 's/^[^:]*: *//' || true)"
+[ -n "$ALARM_LAST_MODIFIED$ALARM_ETAG" ] || { echo "Arch Linux ARM headers had no Last-Modified/ETag" >&2; exit 1; }
+
+NODE_SUMS_URL="${NODE_SUMS_URL:-https://nodejs.org/dist/latest/SHASUMS256.txt}"
+NODE_SUMS="$(curl -fsSL --max-time 60 "$NODE_SUMS_URL")"
 NODE_VERSION="$(python3 - <<PY
 import re
 text = """$NODE_SUMS"""
@@ -53,35 +60,105 @@ if not m:
 print(m.group(1))
 PY
 )"
-FINGERPRINT="$(printf 'node:%s\n' "$NODE_VERSION" | sha256sum | cut -d' ' -f1)"
+FINGERPRINT="$(printf '%s\n%s\n%s\n' "$ALARM_LAST_MODIFIED" "$ALARM_ETAG" "$NODE_VERSION" | sha256sum | cut -d' ' -f1)"
+echo "  archarm Last-Modified: $ALARM_LAST_MODIFIED"
+echo "  archarm ETag: $ALARM_ETAG"
 echo "  node: v$NODE_VERSION"
-echo "  node fingerprint: $FINGERPRINT"
+echo "  upstream fingerprint: $FINGERPRINT"
 
-EXISTING_NODE_VERSION="$(python3 - "$REL_FILE" <<'PY'
-import json, re, sys
+ROOTFS_DECISION="$(NODE_VERSION="$NODE_VERSION" FINGERPRINT="$FINGERPRINT" python3 - "$REL_FILE" <<'PY'
+import calendar
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+
 releases = json.load(open(sys.argv[1]))
+node = os.environ['NODE_VERSION']
+fingerprint = os.environ['FINGERPRINT']
+
+existing = None
 for r in releases:
+    if r.get('draft'):
+        continue
     tag = r.get('tag_name', '')
     if not tag.startswith('rootfs-archarm-'):
         continue
     if not any(a.get('name', '').startswith('rootfs-archarm-') for a in r.get('assets', [])):
         continue
-    m = re.search(r'^Node:\s*v?([0-9][^\s]*)\s*$', r.get('body') or '', re.M)
-    print(m.group(1) if m else '')
+    existing = r
     break
+
+def match(pattern, text):
+    m = re.search(pattern, text, re.M)
+    return m.group(1) if m else ''
+
+if existing:
+    body = existing.get('body') or ''
+    existing_node = match(r'^Node:\s*v?([0-9][^\s]*)\s*$', body)
+    existing_fp = match(r'^upstream-fingerprint:\s*([0-9a-fA-F]+)\s*$', body).lower()
+    raw = existing.get('published_at') or existing.get('created_at') or ''
+    try:
+        published = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+        if published.tzinfo is None:
+            published = published.replace(tzinfo=timezone.utc)
+    except ValueError:
+        published = None
 else:
-    print('')
+    existing_node = ''
+    existing_fp = ''
+    published = None
+
+def add_month(dt):
+    year = dt.year + int(dt.month == 12)
+    month = 1 if dt.month == 12 else dt.month + 1
+    day = min(dt.day, calendar.monthrange(year, month)[1])
+    return dt.replace(year=year, month=month, day=day)
+
+override = os.environ.get('WATCH_NOW')
+if override:
+    now = datetime.fromisoformat(override.replace('Z', '+00:00'))
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+else:
+    now = datetime.now(timezone.utc)
+node_changed = existing is None or existing_node != node
+version_changed = existing is None or existing_fp != fingerprint
+month_due = published is not None and now >= add_month(published)
+build = node_changed or (month_due and version_changed)
+
+if build:
+    if node_changed:
+        detail = 'build: Node %s -> %s' % (existing_node or 'none', node)
+    else:
+        detail = 'build: monthly refresh, fingerprint %s -> %s' % (existing_fp[:8], fingerprint[:8])
+elif version_changed:
+    due = add_month(published).strftime('%Y-%m-%d') if published else 'unknown'
+    detail = 'skip: upstream changed, monthly cooldown ends %s' % due
+else:
+    detail = 'skip: latest rootfs already has this fingerprint (Node and Arch Linux ARM unchanged)'
+
+print('build=%s' % ('true' if build else 'false'))
+print('version_changed=%s' % ('true' if version_changed else 'false'))
+print('month_due=%s' % ('true' if month_due else 'false'))
+print('detail=%s' % detail)
 PY
 )"
-if [ "$EXISTING_NODE_VERSION" = "$NODE_VERSION" ]; then
-  BUILD_ROOTFS=false
-  ROOTFS_VERSION=""
-  echo "  unchanged: latest rootfs already embeds Node v$NODE_VERSION"
-else
-  BUILD_ROOTFS=true
+
+BUILD_ROOTFS=false
+ROOTFS_VERSION=""
+ROOTFS_DETAIL=""
+while IFS='=' read -r key value; do
+  case "$key" in
+    build) BUILD_ROOTFS="$value" ;;
+    detail) ROOTFS_DETAIL="$value" ;;
+  esac
+done <<< "$ROOTFS_DECISION"
+if [ "$BUILD_ROOTFS" = true ]; then
   ROOTFS_VERSION="$(date -u +%Y.%m.%d)-${FINGERPRINT:0:8}"
-  echo "  node changed: ${EXISTING_NODE_VERSION:-none} -> $NODE_VERSION; build rootfs $ROOTFS_VERSION"
 fi
+echo "  $ROOTFS_DETAIL"
 
 emit() {
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
