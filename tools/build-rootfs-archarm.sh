@@ -91,19 +91,19 @@ if [ -x "$ROOTFS/opt/node-runtime/bin/corepack" ]; then
   ln -s /opt/node-runtime/bin/corepack "$ROOTFS/usr/local/bin/corepack"
 fi
 
-# Roll through the container safely: keep glibc/kernel/systemd ABI pinned, hold pacman/glibc, and stop updates from
-# re-extracting docs/locales. DisableSandbox and CheckSpace are proot compatibility settings (pacman has no Landlock
-# and cannot resolve cachedir mount points under proot's /proc).
+# Roll through the container safely: keep glibc/kernel/systemd ABI pinned and stop updates from re-extracting trimmed
+# docs/locales. DisableSandbox and CheckSpace are proot compatibility settings (pacman has no Landlock and cannot
+# resolve cachedir mount points under proot's /proc). HoldPkg already defaults to "pacman glibc" upstream and is left
+# untouched; mirrorlist is also left as the distribution ships it.
 python3 - "$ROOTFS/etc/pacman.conf" <<'PACMANCFG'
 import sys
 path = sys.argv[1]
 lines = open(path, encoding='utf-8').read().splitlines()
-drop = ("IgnorePkg", "HoldPkg", "NoExtract", "DisableSandbox", "CheckSpace", "#CheckSpace")
+drop = ("IgnorePkg", "NoExtract", "DisableSandbox", "CheckSpace", "#CheckSpace")
 insert = [
     "DisableSandbox",
     "#CheckSpace   # proot cannot resolve cachedir mount points from /proc",
     "IgnorePkg = glibc linux-aarch64 linux-api-headers systemd systemd-libs",
-    "HoldPkg = pacman glibc",
     "NoExtract = usr/share/man/* usr/share/doc/* usr/share/locale/* usr/share/info/* usr/share/i18n/*",
 ]
 out = []

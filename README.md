@@ -44,6 +44,12 @@ bash tools/build-rootfs-archarm.sh --version 2026.12.15 --out "$PWD/.cache/rootf
 # -> .cache/rootfs/rootfs-archarm-2026.12.15.tar.gz
 ```
 
+The rootfs keeps upstream's mirrorlist and HoldPkg untouched. For pure-proot use it disables pacman's sandbox and
+CheckSpace checks, pins `glibc linux-aarch64 linux-api-headers systemd systemd-libs` via `IgnorePkg`, and prevents
+updates from re-extracting trimmed docs/locales via `NoExtract`. Headers and shared libraries are kept so development
+tooling and rolling updates remain usable. Node is placed at `/opt/node-runtime` with `/usr/local/bin` links, and
+`/etc/resolv.conf` is static because proot has no systemd-resolved.
+
 `upstream-watchdog` can be run manually with `workflow_dispatch`; it records the upstream
 fingerprint in the rootfs release notes so an unchanged day does not rebuild. The opencode watch
 uses the latest non-prerelease release tag and skips when `runtime-v<tag>` already has its asset.
