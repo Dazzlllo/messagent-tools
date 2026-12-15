@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: rootfs-archarm
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: rootfs version (e.g. 2026.12.15-abcd1234)
+        required: true
+      node_version:
+        description: Node version (without v); empty uses nodejs.org latest
+        required: false
+        default: ''
+      upstream_fingerprint:
+        description: upstream fingerprint recorded in the release notes
+        required: false
+        default: ''
+      publish:
+        description: publish the rootfs archive as a GitHub release asset
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      node_version:
+        required: false
+        type: string
+        default: ''
+      upstream_fingerprint:
+        required: false
+        type: string
+        default: ''
+      publish:
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the rootfs
+        env:
+          VERSION: ${{ inputs.version }}
+          NODE_VERSION: ${{ inputs.node_version }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NODE_VERSION" ]; then
+            bash tools/build-rootfs-archarm.sh --version "$VERSION" --node-version "$NODE_VERSION" --out "$RUNNER_TEMP/rootfs"
+          else
+            bash tools/build-rootfs-archarm.sh --version "$VERSION" --out "$RUNNER_TEMP/rootfs"
+          fi
+
+      - name: Judge the artifact
+        id: judge
+        run: |
+          set -euo pipefail
+          ART="$RUNNER_TEMP/rootfs/rootfs-archarm-${{ inputs.version }}.tar.gz"
+          test -f "$ART"
+          TOC="$(tar -tzf "$ART")"
+          grep -qx './etc/os-release' <<<"$TOC"
+          grep -q '^./usr/local/bin/node$' <<<"$TOC"
+          grep -q '^./opt/node-runtime/bin/node$' <<<"$TOC"
+          sha256sum "$ART"
+          echo "artifact=$ART" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rootfs-archarm-${{ inputs.version }}
+          path: ${{ runner.temp }}/rootfs/rootfs-archarm-${{ inputs.version }}.tar.gz
+          retention-days: 14
+
+      - name: Publish rootfs release asset
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          NODE_VERSION: ${{ inputs.node_version }}
+          FINGERPRINT: ${{ inputs.upstream_fingerprint }}
+          ARTIFACT: ${{ steps.judge.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          TAG="rootfs-archarm-${VERSION}"
+          BODY="Automated Arch Linux ARM aarch64 rootfs build."
+          BODY="${BODY}"$'\n'"Node: v${NODE_VERSION:-latest}"
+          BODY="${BODY}"$'\n'"upstream-fingerprint: ${FINGERPRINT}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "rootfs archarm ${VERSION}" --notes "$BODY"
+          gh release upload "$TAG" "$ARTIFACT" --clobber
