@@ -5,7 +5,7 @@ when the phone has no root, through `chroot` (via `su`) when it does.
 
 ```
 sandbox.json          manifest: two argv, the env, the payload hash (written by tools/pack-sandbox.sh)
-server.mjs            the MCP server itself: sb_run / sb_read / sb_write / sb_ls / sb_info
+server.mjs            the MCP server itself: sb_run / sb_read / sb_write / sb_ls / sb_info / sb_pkg
 bin/root-launch.sh    privileged entry: private mount namespace
 bin/root-inner.sh     binds /dev /proc /sys + this bundle, then chroot
 build.sh              packs dist/linux-sandbox-<version>.tar.gz

@@ -45,7 +45,7 @@ def patch_pty_build(root: pathlib.Path) -> None:
 
     `packages/process-daemon` is the rust crate that produces `opencode-pty`. Its build script maps rust targets to zig
     targets for ghostty's VT library and panics on anything it does not know, so android is one line here — plus the NDK
-    that ghostty's own build.zig looks for through `ANDROID_NDK_HOME` (set by tools/runtime-android/build-pty.sh).
+    that ghostty's own build.zig looks for through `ANDROID_NDK_HOME` when a helper is built outside this repository.
     """
     build = root / "packages" / "process-daemon" / "build.rs"
     if not build.exists():
@@ -92,7 +92,7 @@ def main() -> int:
   })""",
         f"""  // {MARK}: `@opencode/pty` has no bionic package yet. Three answers, in the order we want them:
   //   1. an upstream `@opencode/pty-linux-arm64-android` (works the day they publish one — no patch change needed);
-  //   2. a helper we built ourselves (`tools/runtime-android/build-pty.sh`, path in MESSAGENT_PTY_ANDROID);
+  //   2. a helper supplied by the caller via MESSAGENT_PTY_ANDROID;
   //   3. nothing, said out loud, so the build still produces a runtime whose terminal is disabled instead of failing.
   const ptyAndroid = (() => {{
     if (item.abi !== "android") return undefined

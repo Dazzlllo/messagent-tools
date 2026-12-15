@@ -30,7 +30,7 @@ against the release asset's `sha256` digest; no catalog file is needed.
 ```sh
 # runtime
 bash tools/build-runtime-android.sh --out "$PWD/.cache/runtime-line"
-# -> .cache/runtime-line/artifacts/runtime-<ver>.tar.gz + runtime-entry.json
+# -> .cache/runtime-line/artifacts/runtime-<ver>.tar.gz
 
 # sandbox bundle
 bash sandbox-bundle/build.sh 2026.9
