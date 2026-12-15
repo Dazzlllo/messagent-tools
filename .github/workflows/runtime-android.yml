@@ -16,6 +16,18 @@ on:
         description: publish the runtime archive as a GitHub release asset
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      opencode_tag:
+        required: true
+        type: string
+      bun_version:
+        required: true
+        type: string
+      publish:
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write

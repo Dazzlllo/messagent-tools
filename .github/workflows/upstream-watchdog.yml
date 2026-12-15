@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Daily upstream sentinel: opencode latest release → runtime build; Arch Linux ARM latest + Node latest
+# → rootfs build. Anything already published is skipped, so an unchanged day only runs a few API calls.
+name: upstream-watchdog
+
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upstream-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    outputs:
+      opencode_tag: ${{ steps.watch.outputs.opencode_tag }}
+      build_runtime: ${{ steps.watch.outputs.build_runtime }}
+      rootfs_version: ${{ steps.watch.outputs.rootfs_version }}
+      node_version: ${{ steps.watch.outputs.node_version }}
+      rootfs_fingerprint: ${{ steps.watch.outputs.rootfs_fingerprint }}
+      build_rootfs: ${{ steps.watch.outputs.build_rootfs }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check upstreams
+        id: watch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash tools/watch-upstreams.sh
+
+  runtime:
+    needs: watch
+    if: needs.watch.outputs.build_runtime == 'true'
+    uses: ./.github/workflows/runtime-android.yml
+    with:
+      opencode_tag: ${{ needs.watch.outputs.opencode_tag }}
+      bun_version: '1.4.5'
+      publish: true
+    secrets: inherit
+
+  rootfs:
+    needs: watch
+    if: needs.watch.outputs.build_rootfs == 'true'
+    uses: ./.github/workflows/rootfs-archarm.yml
+    with:
+      version: ${{ needs.watch.outputs.rootfs_version }}
+      node_version: ${{ needs.watch.outputs.node_version }}
+      upstream_fingerprint: ${{ needs.watch.outputs.rootfs_fingerprint }}
+      publish: true
+    secrets: inherit
