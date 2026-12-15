@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: sandbox-bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: sandbox bundle version (e.g. 2026.9)
+        required: true
+        default: 2026.9
+      publish:
+        description: publish the bundle archive as a GitHub release asset
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build the bundle
+        run: bash sandbox-bundle/build.sh "${{ inputs.version }}"
+
+      - name: Judge the artifact
+        id: judge
+        run: |
+          set -euo pipefail
+          ART="sandbox-bundle/dist/linux-sandbox-${{ inputs.version }}.tar.gz"
+          test -f "$ART"
+          tar -tzf "$ART" | grep -qx './sandbox.json'
+          sha256sum "$ART"
+          echo "artifact=$ART" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-bundle-${{ inputs.version }}
+          path: sandbox-bundle/dist/linux-sandbox-${{ inputs.version }}.tar.gz
+          retention-days: 14
+
+      - name: Publish bundle release asset
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          ARTIFACT: ${{ steps.judge.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          TAG="sandbox-${VERSION}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "sandbox bundle ${VERSION}" --notes "Automated Linux sandbox bundle build ${VERSION}."
+          gh release upload "$TAG" "$ARTIFACT" --clobber

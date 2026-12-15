@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: runtime-android
+
+on:
+  workflow_dispatch:
+    inputs:
+      opencode_tag:
+        description: opencode tag to build (e.g. v2.5.1)
+        required: true
+        default: v2.5.1
+      bun_version:
+        description: bun version (the compile embeds this runtime)
+        required: true
+        default: 1.4.5
+      publish:
+        description: publish the runtime archive as a GitHub release asset
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned bun
+        run: |
+          curl -fsSL https://bun.sh/install | bash -s "bun-v${{ inputs.bun_version }}"
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+          "$HOME/.bun/bin/bun" --version
+
+      - name: Build the runtime
+        env:
+          OPENCODE_TAG: ${{ inputs.opencode_tag }}
+          BUN_VERSION: ${{ inputs.bun_version }}
+        run: bash tools/build-runtime-android.sh --out "$RUNNER_TEMP/runtime-line"
+
+      - name: Judge the artifact
+        id: judge
+        run: |
+          set -euo pipefail
+          BIN=$(find "$RUNNER_TEMP/runtime-line/stage" -path '*/bin/opencode' | head -1)
+          echo "binary: $BIN ($(stat -c%s "$BIN") bytes)"
+          interp=$(readelf -l "$BIN" | sed -n 's/.*interpreter: \([^]]*\).*/\1/p' | head -1)
+          test "$interp" = "/system/bin/linker64" || { echo "not an Android PIE: $interp"; exit 1; }
+          ART=$(find "$RUNNER_TEMP/runtime-line/artifacts" -name 'runtime-*.tar.gz' | head -1)
+          test -n "$ART"
+          sha256sum "$ART"
+          version="${{ inputs.opencode_tag }}"
+          version="${version#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "artifact=$ART" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-android-${{ inputs.opencode_tag }}-${{ inputs.bun_version }}
+          path: |
+            ${{ runner.temp }}/runtime-line/artifacts/runtime-*.tar.gz
+            ${{ runner.temp }}/runtime-line/artifacts/runtime-entry.json
+          retention-days: 14
+
+      - name: Publish runtime release asset
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.judge.outputs.version }}
+          ARTIFACT: ${{ steps.judge.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          TAG="runtime-v${VERSION}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "runtime v${VERSION}" --notes "Automated Android runtime build (opencode v${VERSION})."
+          gh release upload "$TAG" "$ARTIFACT" --clobber
