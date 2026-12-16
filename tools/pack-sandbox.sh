@@ -60,7 +60,7 @@ doc = {
     "sha256": digest,
     "command": json.loads(command),
     "env": {"SB_ROOT": "/root/work"},
-    "notes": "Linux sandbox bundle — installed on demand, mounted outside the APK (S-027)",
+    "notes": "Linux sandbox bundle — installed on demand, mounted outside the APK",
 }
 json.dump(doc, open(path, "w"), indent=2, ensure_ascii=False)
 open(path, "a").write("\n")

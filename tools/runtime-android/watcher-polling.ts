@@ -4,9 +4,9 @@
 //
 // Why a copy and not a dependency: `@parcel/watcher` publishes prebuilds for darwin/win32/linux-gnu/linux-musl. `watcher.node`
 // is a Node-API addon loaded with dlopen, and an app that targets Android 29+ may not load a library out of its own storage
-// — the same rule that made proot need `nativeLibraryDir` here (see docs/DEVIATIONS.md S-063). So android gets a watcher
-// written in JavaScript that polls, and the parcel *contract* (`subscribe`/`unsubscribe` plus `{type, path}` updates) stays
-// the same, which is all `packages/core/src/filesystem/watcher.ts` uses.
+// — the same rule that made proot need `nativeLibraryDir` (proot executes guest binaries through its loader). So android
+// gets a watcher written in JavaScript that polls, and the parcel *contract* (`subscribe`/`unsubscribe` plus
+// `{type, path}` updates) stays the same, which is all `packages/core/src/filesystem/watcher.ts` uses.
 //
 // What this costs, said out loud: changes are noticed up to one poll interval late, and a scan is bounded (depth, entries)
 // so a huge project root cannot turn into a per-second walk of everything. The only directory watches in this runtime are
@@ -49,7 +49,7 @@ type Watch = {
 /**
  * The same two forms parcel receives: literal paths (already resolved by its wrapper) and compiled glob sources.
  *
- * Measured on the device (S-087): the globs are written for paths *inside* the watched root — `SkillScan.ignore` carries a
+ * Measured on the device: the globs are written for paths *inside* the watched root — `SkillScan.ignore` carries a
  * dot-file pattern so that `.hidden` entries are skipped — so matching them against the absolute path throws the whole
  * watch away whenever the root itself lives under a dot directory, which is exactly where config and skills live
  * (`~/.config/opencode/skills`). Absolute paths therefore go through the literal list only; globs see the relative path.

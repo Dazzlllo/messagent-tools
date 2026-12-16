@@ -5,8 +5,8 @@
 opencode ships `opencode-pty` as a file inside its own single-file bundle and, on first use, writes it to
 `$HOME/.cache/opencode/bin/opencode-pty/<version>-<sha16>/opencode-pty` and execs it from there. Android
 denies that: an app may only execute files under `nativeLibraryDir` (SELinux `execute_no_trans` on
-`app_data_file`), so the helper has to be staged as a native library like the runtime itself (S-010) and
-handed to the runtime through `OPENCODE_PTY_BIN` (S-023).
+`app_data_file`), so the helper has to be staged as a native library like the runtime itself and handed to
+the runtime through `OPENCODE_PTY_BIN`.
 
 The expected digest is not hardcoded here: it is read out of the runtime's own bundle table, so this tool
 cannot silently stage a different build than the one being shipped. The blob is located by matching that

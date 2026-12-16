@@ -131,10 +131,10 @@ if command -v readelf >/dev/null 2>&1; then
   esac
 fi
 
-# The pty helper lives inside the standalone binary when one is embedded. Android builds embed none today (`@opencode/pty`
-# has no bionic package), so the terminal is unavailable on this runtime and the extractor is best-effort.
+# A runtime bundle may embed the pty helper; extract it when present. Android builds normally have none embedded; the
+# app stages the Android helper separately (tools/stage-runtime.sh in the app repository).
 python3 "${ROOT}/tools/extract-embedded-pty.py" "${BIN}" "${STAGE}/${VERSION}/bin/opencode-pty" 2>/dev/null || \
-  echo "note: this build embeds no pty helper; the in-app terminal needs one (see README.md)" >&2
+  echo "note: this build embeds no pty helper; the app stages the Android helper separately (README.md)" >&2
 
 bash "${ROOT}/tools/pack-runtime.sh" "${STAGE}/${VERSION}" "${VERSION}" "${ARTIFACTS}" >/dev/null
 echo "next: publish runtime-<version>.tar.gz as a release asset and run the device regression list in README.md" >&2

@@ -31,7 +31,7 @@ They are expanded in `command`, `rootCommand` **and** in every `env` value.
 ## Build and install
 
 ```sh
-sandbox-bundle/build.sh 2026.1                     # → sandbox-bundle/dist/linux-sandbox-2026.1.tar.gz
+sandbox-bundle/build.sh 2026.9                     # → sandbox-bundle/dist/linux-sandbox-2026.9.tar.gz
 # on the phone (or through the app's Sandbox screen → Install a bundle):
 dshopd -root <files>/opencode -sandbox-install <unpacked bundle dir>
 ```
