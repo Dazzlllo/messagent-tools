@@ -15,15 +15,16 @@ Node toolchains are not built or hosted here: the app reads Node's official rele
 
 ## Automated builds
 
-The three build workflows can be started manually (`workflow_dispatch`) and are also called by the scheduled
-`upstream-watchdog`; no upstream webhook starts a build.
+All three build workflows can be started manually (`workflow_dispatch`). The scheduled `upstream-watchdog` calls
+`runtime-android` and `rootfs-archarm` when their upstream inputs change; `sandbox-bundle` remains manual. No upstream
+webhook starts a build.
 
 | Workflow | Inputs | Output |
 |---|---|---|
 | `runtime-android` | `opencode_tag` (default `v2.5.1`), `bun_version` (default `1.4.5`), `publish` | builds the bionic runtime, verifies its Android ELF interpreter and packs `runtime-<ver>.tar.gz`; `publish=true` uploads it to the release `runtime-v<ver>` |
 | `sandbox-bundle` | `version` (default `2026.9`), `publish` | packs `linux-sandbox-<ver>.tar.gz` from `sandbox-bundle/`; `publish=true` uploads it to the release `sandbox-<ver>` |
 | `rootfs-archarm` | `version`, `node_version`, `upstream_fingerprint`, `publish` | downloads Arch Linux ARM aarch64 latest + official Node linux-arm64, prunes docs/firmware, packs `rootfs-archarm-<ver>.tar.gz`; `publish=true` uploads it to the release `rootfs-archarm-<ver>` |
-| `upstream-watchdog` | scheduled daily at 02:23 UTC | checks opencode's latest release (builds runtime if its release asset is absent), Node latest (rootfs rebuilds immediately on a Node change) and Arch Linux ARM latest (rootfs rebuilds after a full month only when the upstream fingerprint changes), then calls the reusable build workflows |
+| `upstream-watchdog` | scheduled daily at 02:23 UTC | checks opencode's latest release (builds runtime if its release asset is absent), Node latest (rootfs rebuilds immediately on a Node change) and Arch Linux ARM latest (rootfs rebuilds after a full month only when the upstream fingerprint changes), then calls the relevant reusable build workflow |
 
 When `publish` is false the archive is available as a GitHub Actions artifact for 14 days.
 The app reads releases through the GitHub releases API and verifies each downloaded archive

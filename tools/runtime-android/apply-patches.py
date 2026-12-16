@@ -126,7 +126,7 @@ def main() -> int:
     patch_pty_build(root)
 
     # `@parcel/watcher` prebuilds are dlopen'ed Node-API addons: there is no bionic package, and an app may not even load a
-    # `.node` out of its own storage (S-063). Android therefore takes a JavaScript watcher that polls, copied in as source.
+    # `.node` out of its own storage. Android therefore takes a JavaScript watcher that polls, copied in as source.
     place(
         HERE / "watcher-polling.ts",
         root / "packages" / "core" / "src" / "filesystem" / "watcher-polling.ts",
