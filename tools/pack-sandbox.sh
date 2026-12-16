@@ -31,10 +31,17 @@ COMMAND="${SB_COMMAND:-[\"$ENTRY\"]}"
 [ -d "$DIR" ] || { echo "not a directory: $DIR"; exit 1; }
 [ -x "$DIR/$ENTRY" ] || { echo "bundle has no executable entry point: $DIR/$ENTRY (set SB_ENTRY)"; exit 1; }
 
-# Payload hash: every file except the manifest, path + NUL + bytes, sorted by bytes. Mirrors sandboxpkg.bundleHash.
+# Payload hash: every file or symlink except the root manifest, sorted by path bytes. Files hash path + NUL + bytes;
+# symlinks hash path + NUL + "link:" + target. Mirrors sandboxpkg.bundleHash, including the link encoding.
 hash_payload() {
-  ( cd "$DIR" && find . -type f -not -name sandbox.json | sed 's|^\./||' | LC_ALL=C sort | \
-      while read -r f; do printf '%s\0' "$f"; cat "$f"; done | sha256sum | cut -d' ' -f1 )
+  ( cd "$DIR" && find . \( -type f -o -type l \) ! -path './sandbox.json' | sed 's|^\./||' | LC_ALL=C sort | \
+      while IFS= read -r f; do
+        if [ -L "$f" ]; then
+          printf '%s\0link:%s' "$f" "$(readlink "$f")"
+        else
+          printf '%s\0' "$f"; cat "$f"
+        fi
+      done | sha256sum | cut -d' ' -f1 )
 }
 
 HASH="$(hash_payload)"

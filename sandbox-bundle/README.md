@@ -9,6 +9,7 @@ server.mjs            the MCP server itself: sb_run / sb_read / sb_write / sb_ls
 bin/root-launch.sh    privileged entry: private mount namespace
 bin/root-inner.sh     binds /dev /proc /sys + this bundle, then chroot
 build.sh              packs dist/linux-sandbox-<version>.tar.gz
+server.test.mjs       stdio behavior tests (not packed)
 ```
 
 ## The two argv

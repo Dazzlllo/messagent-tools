@@ -1,0 +1,10 @@
+# Local build caches and archives (README workflows write here)
+.cache/
+dist/
+sandbox-bundle/dist/
+__pycache__/
+*.py[cod]
+
+# Editor and OS leftovers
+.DS_Store
+*.log
