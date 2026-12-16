@@ -38,6 +38,7 @@ bash tools/build-runtime-android.sh --out "$PWD/.cache/runtime-line"
 # -> .cache/runtime-line/artifacts/runtime-<ver>.tar.gz
 
 # sandbox bundle
+node --test sandbox-bundle/server.test.mjs
 bash sandbox-bundle/build.sh 2026.9
 # -> sandbox-bundle/dist/linux-sandbox-2026.9.tar.gz
 
@@ -63,7 +64,9 @@ release. The release notes record `Node: v<version>` and the same upstream finge
 the latest non-prerelease release tag and skips when `runtime-v<tag>` already has its asset.
 
 The runtime build needs `git`, `python3`, `tar`, `sha256sum`, and the pinned `bun` version (the
-workflow installs it). The bundle build needs `node`.
+workflow installs it). The bundle build and its MCP server tests need `node`. The rootfs build needs
+`gpg`: it pins the Arch Linux ARM signing fingerprint and verifies both the upstream tarball signature
+and Node's published SHA-256 before unpacking either.
 
 ## Device regression list after a runtime update
 

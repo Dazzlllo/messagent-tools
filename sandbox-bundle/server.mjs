@@ -12,7 +12,7 @@
 // with nothing but the standard library. `npm install` inside the userland would otherwise be a prerequisite for the
 // sandbox that exists to run `npm install`.
 import { spawn } from 'node:child_process';
-import { readFile, writeFile, mkdir, readdir, stat } from 'node:fs/promises';
+import { open, writeFile, mkdir, readdir, stat } from 'node:fs/promises';
 import process from 'node:process';
 import readline from 'node:readline';
 
@@ -23,6 +23,8 @@ const PROTOCOL = '2024-11-05';
 const MAX_TEXT = 96 * 1024;
 const HEAD = 48 * 1024;
 const TAIL = 16 * 1024;
+const MAX_READ = 64 * 1024;
+const activeChildren = new Set();
 
 const TOOLS = [
   {
@@ -109,70 +111,76 @@ function textResult(text, isError = false) {
   return { content: [{ type: 'text', text: clamp(text) }], isError };
 }
 
-function runCommand({ command, cwd, timeoutMs }) {
+/** Kill a child and everything it started, not only the shell. Commands routinely spawn pipelines and background jobs. */
+function killGroup(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    // Each command is its own process-group leader (detached), so a negative pid reaches the whole tree.
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // It exited between the check and the signal.
+    }
+  }
+}
+
+function appendCapped(text, chunk, cap) {
+  if (text.length >= cap) return text;
+  return text + chunk.toString('utf8').slice(0, cap - text.length);
+}
+
+/** Shared, bounded process runner. The caller supplies argv; no shell is involved unless it explicitly asks for bash. */
+function runProcess(program, argv, options, timeoutMs, defaultLimit, maxLimit) {
   return new Promise((resolve) => {
-    const limit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 30 * 60 * 1000) : 120000;
-    const child = spawn('/bin/bash', ['-lc', command], {
-      cwd: cwd || '/root',
-      env: { ...process.env, PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' },
-    });
+    const limit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, maxLimit) : defaultLimit;
+    const child = spawn(program, argv, { ...options, detached: process.platform !== 'win32' });
+    activeChildren.add(child);
     let out = '';
     let err = '';
     let timedOut = false;
+    let settled = false;
+    const finish = (code, extraErr = '') => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      activeChildren.delete(child);
+      resolve({ code, out, err: err + extraErr, timedOut });
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGKILL');
+      killGroup(child);
     }, limit);
     child.stdout.on('data', (b) => {
-      if (out.length < 4 * 1024 * 1024) out += b.toString('utf8');
+      out = appendCapped(out, b, 4 * 1024 * 1024);
     });
     child.stderr.on('data', (b) => {
-      if (err.length < 1024 * 1024) err += b.toString('utf8');
+      err = appendCapped(err, b, 1024 * 1024);
     });
-    child.on('error', (e) => {
-      clearTimeout(timer);
-      resolve({ code: -1, out, err: `${err}${e.message}`, timedOut });
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code: code ?? -1, out, err, timedOut });
-    });
+    child.once('error', (e) => finish(-1, e.message));
+    child.once('close', (code) => finish(code ?? -1));
   });
+}
+
+function runCommand({ command, cwd, timeoutMs }) {
+  return runProcess('/bin/bash', ['-lc', command], {
+    cwd: cwd || '/root',
+    env: { ...process.env, PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' },
+  }, timeoutMs, 120000, 30 * 60 * 1000);
 }
 
 /** Run an argv without a shell: package names are data, never syntax. */
 function runProgram(program, argv, timeoutMs) {
-  return new Promise((resolve) => {
-    const limit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 15 * 60 * 1000) : 10 * 60 * 1000;
-    const child = spawn(program, argv, { cwd: '/', env: process.env });
-    let out = '';
-    let err = '';
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, limit);
-    child.stdout.on('data', (b) => {
-      if (out.length < 4 * 1024 * 1024) out += b.toString('utf8');
-    });
-    child.stderr.on('data', (b) => {
-      if (err.length < 1024 * 1024) err += b.toString('utf8');
-    });
-    child.on('error', (e) => {
-      clearTimeout(timer);
-      resolve({ code: -1, out, err: `${err}${e.message}`, timedOut });
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code: code ?? -1, out, err, timedOut });
-    });
-  });
+  return runProcess(program, argv, { cwd: '/', env: process.env }, timeoutMs, 10 * 60 * 1000, 15 * 60 * 1000);
 }
 
 async function callTool(name, args) {
   switch (name) {
     case 'sb_run': {
-      const r = await runCommand(args || {});
+      if (typeof args?.command !== 'string' || args.command === '') return textResult('command must be a non-empty string', true);
+      if (args.cwd !== undefined && typeof args.cwd !== 'string') return textResult('cwd must be a string', true);
+      const r = await runCommand(args);
       const parts = [];
       if (r.out) parts.push(r.out);
       if (r.err) parts.push(`[stderr]\n${r.err}`);
@@ -182,10 +190,26 @@ async function callTool(name, args) {
       return { content: [{ type: 'text', text: clamp(summary) }], isError: r.code !== 0 || r.timedOut };
     }
     case 'sb_read': {
-      const max = Number.isFinite(args?.maxBytes) && args.maxBytes > 0 ? args.maxBytes : 64 * 1024;
-      const buf = await readFile(args.path);
-      const slice = buf.subarray(0, max);
-      return textResult(slice.toString('utf8') + (buf.length > max ? `\n…truncated at ${max} of ${buf.length} bytes…` : ''));
+      if (typeof args?.path !== 'string' || args.path === '') return textResult('path must be a non-empty string', true);
+      const requested = Number.isFinite(args.maxBytes) && args.maxBytes > 0 ? Math.floor(args.maxBytes) : MAX_READ;
+      const max = Math.min(requested, MAX_READ);
+      const file = await open(args.path, 'r');
+      let total = 0;
+      try {
+        // Read at most max + 1 bytes. Reading the whole file first (then slicing) let one tool call load a multi-GB file
+        // into memory, and trusting maxBytes let the caller raise the documented 64 KB cap without bound.
+        const buf = Buffer.alloc(max + 1);
+        while (total < buf.length) {
+          const { bytesRead } = await file.read(buf, total, buf.length - total, null);
+          if (bytesRead === 0) break;
+          total += bytesRead;
+        }
+        const truncated = total > max;
+        const shown = buf.subarray(0, Math.min(total, max)).toString('utf8');
+        return textResult(shown + (truncated ? `\n…truncated at ${max} bytes…` : ''));
+      } finally {
+        await file.close();
+      }
     }
     case 'sb_write': {
       const path = args.path;
@@ -218,7 +242,9 @@ async function callTool(name, args) {
       if ((action === 'install' || action === 'remove') && names.length === 0) {
         return textResult('install/remove need names', true);
       }
-      if (names.some((n) => !/^[A-Za-z0-9@+._-]+$/.test(n))) {
+      // A leading dash would be parsed by pacman/apt-get as an option, not as a package. The claim that package names
+      // are data only holds if option-shaped names are refused before the manager sees them.
+      if (names.some((n) => !/^[A-Za-z0-9@+._][A-Za-z0-9@+._-]*$/.test(n))) {
         return textResult('invalid package name', true);
       }
       const argv = manager === 'pacman'
@@ -241,7 +267,7 @@ async function callTool(name, args) {
         rootfs: process.env.SB_ROOTFS || '(unknown)',
         bundle: process.env.SB_BUNDLE || '(unknown)',
         node: process.version,
-        uid: typeof process.getuid === 'function' ? process.getuid() : process.getuid,
+        uid: typeof process.getuid === 'function' ? process.getuid() : null,
         cwd: process.cwd(),
         path: process.env.PATH,
         home: process.env.HOME,
@@ -254,6 +280,8 @@ async function callTool(name, args) {
 }
 
 function reply(id, result, error) {
+  // A notification has no id and must never receive a response, whatever method it names.
+  if (id === undefined) return;
   const msg = error ? { jsonrpc: '2.0', id, error } : { jsonrpc: '2.0', id, result };
   process.stdout.write(`${JSON.stringify(msg)}\n`);
 }
@@ -290,6 +318,17 @@ async function handle(msg) {
   }
 }
 
+function stopChildren() {
+  for (const child of activeChildren) killGroup(child);
+}
+
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+  process.once(signal, () => {
+    stopChildren();
+    process.exit(code);
+  });
+}
+
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of rl) {
   const trimmed = line.trim();
@@ -301,5 +340,11 @@ for await (const line of rl) {
     reply(null, null, { code: -32700, message: 'parse error' });
     continue;
   }
-  await handle(msg);
+  // Long commands stay in flight while ping, reads and other calls are served. JSON-RPC replies are matched by id, so
+  // completion order is free; awaiting each message serialized every tool behind one slow command.
+  void handle(msg).catch((e) => {
+    reply(msg?.id, null, { code: -32603, message: e && e.message ? e.message : String(e) });
+  });
 }
+// stdin EOF means the client is gone. Do not leave detached command groups running after the server itself exits.
+stopChildren();

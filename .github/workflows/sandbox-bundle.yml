@@ -26,6 +26,9 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Test the MCP server
+        run: node --test sandbox-bundle/server.test.mjs
+
       - name: Build the bundle
         run: bash sandbox-bundle/build.sh "${{ inputs.version }}"
 

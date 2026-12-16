@@ -11,6 +11,10 @@ NODE_VERSION=""
 OUT="$ROOT/dist/rootfs"
 WORK="${WORK:-$ROOT/.cache/rootfs}"
 ALARM_URL="${ALARM_TARBALL_URL:-http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz}"
+# The redirector serves plain HTTP and its certificate does not match os.archlinuxarm.org. Authenticate the payload with
+# the distribution's detached PGP signature instead; the full fingerprint is pinned here rather than trusted from the
+# download's own directory.
+ALARM_FPR="68B3537F39A313B3E574D06777193F152BDBE6A6"
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:?}"; shift 2 ;;
@@ -53,8 +57,34 @@ fi
 echo "rootfs: Arch Linux ARM + Node v${NODE_VERSION}"
 
 ALARM_TGZ="$WORK/ArchLinuxARM-aarch64-latest.tar.gz"
-NODE_TGZ="$WORK/node-v${NODE_VERSION}-linux-arm64.tar.gz"
+ALARM_SIG="$ALARM_TGZ.sig"
+ALARM_KEY="$WORK/archlinuxarm-signing-key.asc"
+GNUPGHOME="$WORK/gnupg"
+export GNUPGHOME
+rm -rf "$GNUPGHOME"
+mkdir -m 700 "$GNUPGHOME"
+curl -fsSL --retry 3 --max-time 30 \
+  "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x${ALARM_FPR}" -o "$ALARM_KEY"
+gpg --batch --quiet --import "$ALARM_KEY"
+IMPORTED_FPR="$(gpg --batch --with-colons --import-options show-only --import "$ALARM_KEY" |
+  awk -F: '$1 == "fpr" { print $10; exit }')"
+[ "$IMPORTED_FPR" = "$ALARM_FPR" ] || { echo "signing key fingerprint mismatch: $IMPORTED_FPR" >&2; exit 1; }
+
+verify_alarm() {
+  local status="$WORK/alarm-gpg.status"
+  gpg --batch --status-fd 1 --verify "$ALARM_SIG" "$ALARM_TGZ" >"$status" 2>/dev/null || return 1
+  grep -q "^\[GNUPG:\] VALIDSIG .* ${ALARM_FPR}\$" "$status"
+}
+
+if [ -s "$ALARM_TGZ" ] && { [ ! -s "$ALARM_SIG" ] || ! verify_alarm; }; then
+  # A cached tarball may predate the latest signature. Drop the pair and fetch both again instead of failing a rebuild.
+  rm -f "$ALARM_TGZ" "$ALARM_SIG"
+fi
 [ -s "$ALARM_TGZ" ] || curl -fL --retry 3 --retry-delay 5 -o "$ALARM_TGZ" "$ALARM_URL"
+[ -s "$ALARM_SIG" ] || curl -fL --retry 3 --retry-delay 5 -o "$ALARM_SIG" "${ALARM_URL}.sig"
+verify_alarm || { echo "Arch Linux ARM signature verification failed" >&2; exit 1; }
+
+NODE_TGZ="$WORK/node-v${NODE_VERSION}-linux-arm64.tar.gz"
 if [ ! -s "$NODE_TGZ" ]; then
   curl -fL --retry 3 -o "$NODE_TGZ" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-arm64.tar.gz"
 fi
