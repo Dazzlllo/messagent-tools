@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: rootfs version (e.g. 2026.12.15-abcd1234)
+        description: rootfs version (e.g. 2026.12.17.0945-abcd1234)
         required: true
       node_version:
         description: Node version (without v); empty uses nodejs.org latest

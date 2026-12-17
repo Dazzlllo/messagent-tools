@@ -24,7 +24,7 @@ webhook starts a build.
 | `runtime-android` | `opencode_tag` (default `v2.5.1`), `bun_version` (default `1.4.5`), `publish` | builds the bionic runtime, verifies its Android ELF interpreter and packs `runtime-<ver>.tar.gz`; `publish=true` uploads it to the release `runtime-v<ver>` |
 | `sandbox-bundle` | `version` (default `2026.9`), `publish` | packs `linux-sandbox-<ver>.tar.gz` from `sandbox-bundle/`; `publish=true` uploads it to the release `sandbox-<ver>` |
 | `rootfs-archarm` | `version`, `node_version`, `upstream_fingerprint`, `publish` | downloads Arch Linux ARM aarch64 latest + official Node linux-arm64, prunes docs/firmware, packs `rootfs-archarm-<ver>.tar.gz`; `publish=true` uploads it to the release `rootfs-archarm-<ver>` |
-| `upstream-watchdog` | scheduled daily at 02:23 UTC | checks opencode's latest release (builds runtime if its release asset is absent), Node latest (rootfs rebuilds immediately on a Node change) and Arch Linux ARM latest (rootfs rebuilds after a full month only when the upstream fingerprint changes), then calls the relevant reusable build workflow |
+| `upstream-watchdog` | scheduled hourly at minute 23 UTC | checks opencode's latest release (builds runtime if its release asset is absent), Node latest (rootfs rebuilds on the next hourly check when the Node version changes) and Arch Linux ARM latest (rootfs rebuilds after a full month only when the upstream fingerprint changes), then calls the relevant reusable build workflow |
 
 When `publish` is false the archive is available as a GitHub Actions artifact for 14 days.
 The app reads releases through the GitHub releases API and verifies each downloaded archive
@@ -43,9 +43,13 @@ bash sandbox-bundle/build.sh 2026.9
 # -> sandbox-bundle/dist/linux-sandbox-2026.9.tar.gz
 
 # rootfs (Arch Linux ARM aarch64 latest + current official Node)
-bash tools/build-rootfs-archarm.sh --version 2026.12.15 --out "$PWD/.cache/rootfs"
-# -> .cache/rootfs/rootfs-archarm-2026.12.15.tar.gz
+bash tools/build-rootfs-archarm.sh --version 2026.12.17.0945 --out "$PWD/.cache/rootfs"
+# -> .cache/rootfs/rootfs-archarm-2026.12.17.0945.tar.gz
 ```
+
+Release versions carry the UTC build date and time (`YYYY.MM.DD.HHMM-<fingerprint8>`). The time component orders
+several builds made on the same day, which the app's version comparison relies on; a same-day Node rebuild therefore
+reports as a newer rootfs instead of tying with the installed build.
 
 The rootfs keeps upstream's mirrorlist and HoldPkg untouched. For pure-proot use it disables pacman's sandbox and
 CheckSpace checks, pins `glibc linux-aarch64 linux-api-headers systemd systemd-libs` via `IgnorePkg`, and prevents
@@ -55,7 +59,8 @@ tooling and rolling updates remain usable. Node is placed at `/opt/node-runtime`
 
 `upstream-watchdog` can be run manually with `workflow_dispatch`. Rootfs rebuilds have two triggers:
 
-- a new Node version rebuilds immediately;
+- a new Node version triggers a rebuild on the next hourly check (the app reads Node's release page directly, so the
+  Downloads page can show the Node update before the rootfs release is rebuilt);
 - at least one calendar month after the previous rootfs release, a changed upstream fingerprint (Arch Linux ARM
   `Last-Modified`/`ETag` plus Node version) rebuilds to pick up Arch Linux ARM updates.
 
