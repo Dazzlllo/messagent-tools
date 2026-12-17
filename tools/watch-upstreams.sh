@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Daily upstream check used by .github/workflows/upstream-watchdog.yml.
+# Scheduled upstream check used by .github/workflows/upstream-watchdog.yml.
 # Emits build decisions as GITHUB_OUTPUT key=value lines. No build happens here.
 set -euo pipefail
 REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
@@ -156,7 +156,8 @@ while IFS='=' read -r key value; do
   esac
 done <<< "$ROOTFS_DECISION"
 if [ "$BUILD_ROOTFS" = true ]; then
-  ROOTFS_VERSION="$(date -u +%Y.%m.%d)-${FINGERPRINT:0:8}"
+  # Include the UTC build time so a same-day Node rebuild still sorts after the rootfs it replaces.
+  ROOTFS_VERSION="$(date -u +%Y.%m.%d.%H%M)-${FINGERPRINT:0:8}"
 fi
 echo "  $ROOTFS_DETAIL"
 

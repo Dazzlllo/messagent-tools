@@ -5,7 +5,7 @@
 set -euo pipefail
 DIR="${1:?usage: pack-rootfs.sh <rootfs-dir> <id> <version> [out-dir]}"
 ID="${2:?id is required (e.g. archarm)}"
-VERSION="${3:?version is required (e.g. 2026.12.15)}"
+VERSION="${3:?version is required (e.g. 2026.12.17.0945)}"
 OUT="${4:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/dist/rootfs}"
 DIR="$(cd "$DIR" && pwd)"
 [ -d "$DIR" ] || { echo "not a directory: $DIR" >&2; exit 1; }
