@@ -61,6 +61,100 @@ def patch_pty_build(root: pathlib.Path) -> None:
     )
 
 
+def patch_watcher_noise(root: pathlib.Path) -> None:
+    """Keep Android's unreadable ancestors from turning expected permission boundaries into ERROR noise.
+
+    Config discovery walks upward to `/` for a project config, and Android's own `/data`, `/data/data` and `/` deny the
+    app both listing and watching. On bionic those are permanent boundaries, not failures to retry: a file/entries watch
+    treats EACCES/EPERM like ENOENT, and a missing backend (the polling binding is source, not a prebuilt addon) logs at
+    debug instead of error. Other platforms keep the errors that tell a user something is actually wrong.
+    """
+    watcher = root / "packages" / "core" / "src" / "filesystem" / "watcher.ts"
+    patch(
+        watcher,
+        """            // A missing directory (ENOENT) ends subscriber streams instead of crashing the watch.
+            Effect.catch((error) =>
+              isRecord(error) && error.code === "ENOENT"
+                ? Effect.undefined
+                : Effect.logError("failed to watch directory", { path: directory, error }).pipe(Effect.as(undefined)),
+            ),""",
+        """            // A missing directory (ENOENT) ends subscriber streams instead of crashing the watch.
+            // runtime-android: patched: Android's config discovery can probe ancestors above the app home, where
+            // watch answers EACCES/EPERM; that boundary is expected and must not become an ERROR per boot.
+            Effect.catch((error) =>
+              isRecord(error) && error.code === "ENOENT"
+                ? Effect.undefined
+                : process.platform === "android" && isRecord(error) && (error.code === "EACCES" || error.code === "EPERM")
+                  ? Effect.undefined
+                  : Effect.logError("failed to watch directory", { path: directory, error }).pipe(Effect.as(undefined)),
+            ),""",
+        note="expected android permission denials are not watch errors",
+    )
+    patch(
+        watcher,
+        """  if (!native || !backend) {
+    return Effect.logError("watcher backend not supported", { directory, platform: process.platform }).pipe(
+      Effect.as(undefined),
+    )
+  }""",
+        """  if (!native || !backend) {
+    // runtime-android: patched: Android's binding is JavaScript, so a config watch can be planned before any backend
+    // object exists. That condition stays an ERROR on platforms that ship a native binding.
+    if (process.platform === "android") {
+      return Effect.logDebug("watcher backend not supported", { directory, platform: process.platform }).pipe(
+        Effect.as(undefined),
+      )
+    }
+    return Effect.logError("watcher backend not supported", { directory, platform: process.platform }).pipe(
+      Effect.as(undefined),
+    )
+  }""",
+        note="android's expected missing backend is debug, not an error per watch",
+    )
+
+
+def patch_config_discovery(root: pathlib.Path) -> None:
+    """Stop Android project-config discovery at the app's private HOME.
+
+    The ancestor walk is what causes the EACCES logs: `/data/data`, `/data` and `/` are not this app's project tree. The
+    global config directory is the server's base location and keeps its own special case. A location outside HOME (a
+    sandbox path, for example) is searched on its own rather than walking into directories the app cannot read.
+    """
+    patch(
+        root / "packages" / "core" / "src" / "config" / "discovery.ts",
+        """  const current = yield* fs.resolve(location.directory)
+  // The global config dir is also the server's base configuration location, so it reads its own nested
+  // project entries but never its ancestors'.
+  const directories =
+    options?.project === false
+      ? []
+      : globalRoots.slice(0, configDirectories.length).includes(current)
+        ? [location.directory]
+        : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)""",
+        """  const current = yield* fs.resolve(location.directory)
+  // runtime-android: patched: Android denies the app every ancestor above its private HOME, so walking to `/` only
+  // creates watches that fail with EACCES. Stop at HOME; a location outside it is searched on its own.
+  const boundary = process.platform === "android" ? yield* fs.resolve(global.home) : undefined
+  // The global config dir is also the server's base configuration location, so it reads its own nested
+  // project entries but never its ancestors'.
+  const directories =
+    options?.project === false
+      ? []
+      : globalRoots.slice(0, configDirectories.length).includes(current)
+        ? [location.directory]
+        : boundary && !FSUtil.contains(boundary, current)
+          ? [location.directory]
+          : yield* fs
+              .up({
+                targets: ["."],
+                start: boundary ? current : location.directory,
+                ...(boundary ? { stop: boundary } : {}),
+              })
+              .pipe(Effect.orDie)""",
+        note="android project discovery stops at the app home",
+    )
+
+
 def main() -> int:
     root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
     cli = root / "packages" / "cli" / "script"
@@ -183,6 +277,8 @@ def main() -> int:
 }}""",
         note="android is a directory-watch backend too",
     )
+    patch_watcher_noise(root)
+    patch_config_discovery(root)
     return 0
 
 

@@ -80,6 +80,8 @@ and Node's published SHA-256 before unpacking either.
 3. Sandbox tools (`sb_run`, ...) still work when a bundle/rootfs is installed.
 4. `/api/skill` and `/api/command` still answer.
 5. A failed start rolls back to the previous runtime slot.
+6. A fresh `opencode.log` has no new `failed to watch directory` EACCES lines for `/`, `/data` or `/data/data`, and no
+   new `watcher backend not supported` lines.
 
 ## License
 

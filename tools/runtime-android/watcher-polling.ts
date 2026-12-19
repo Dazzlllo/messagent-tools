@@ -40,7 +40,7 @@ const DIRECTORY = -1
 const DEBUG = !!process.env.OPENCODE_WATCH_DEBUG
 
 type Watch = {
-  readonly timer: ReturnType<typeof setInterval>
+  timer: ReturnType<typeof setInterval>
   /** False while a scan is still running, so a slow filesystem cannot stack scans on top of each other. */
   busy: boolean
   seen: Map<string, number>
