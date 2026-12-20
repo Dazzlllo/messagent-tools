@@ -12,8 +12,8 @@ import path from 'node:path';
 
 const SERVER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'server.mjs');
 
-function startClient(t) {
-  const child = spawn(process.execPath, [SERVER], { stdio: ['pipe', 'pipe', 'pipe'] });
+function startClient(t, env = process.env) {
+  const child = spawn(process.execPath, [SERVER], { stdio: ['pipe', 'pipe', 'pipe'], env });
   const waiters = new Map();
   const received = [];
   let buffer = '';
@@ -86,6 +86,77 @@ test('sb_read caps the read before loading a file into memory', async (t) => {
   const text = reply.result.content[0].text;
   assert.match(text, /truncated at 65536 bytes/);
   assert.ok(text.length < 66 * 1024, `returned ${text.length} chars`);
+  await client.close();
+});
+
+test('sb_read refuses binary data instead of flooding the transcript', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-binary-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'blob.bin');
+  await writeFile(file, Buffer.from(Array.from({ length: 4096 }, (_, i) => i & 0xff)));
+  const client = startClient(t);
+  const reply = await client.request('tools/call', {
+    name: 'sb_read',
+    arguments: { path: file },
+  });
+  const text = reply.result.content[0].text;
+  assert.match(text, /binary file:/);
+  assert.ok(text.length < 512, `returned ${text.length} chars for binary data`);
+  await client.close();
+});
+
+test('sb_read does not report a text file as binary when the cap splits a character', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-read-utf8-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'cjk.txt');
+  const original = '中'.repeat(30000);
+  await writeFile(file, original);
+  const client = startClient(t);
+  const reply = await client.request('tools/call', {
+    name: 'sb_read',
+    arguments: { path: file, maxBytes: 10 },
+  });
+  const text = reply.result.content[0].text;
+  assert.equal(reply.result.isError, false);
+  assert.match(text, /truncated at 10 bytes/);
+  assert.equal(text.split('\n…truncated at')[0], '中中中');
+  assert.doesNotMatch(text, /\uFFFD/);
+  await client.close();
+});
+
+test('sb_run clamps long output by UTF-8 bytes without splitting characters', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-run-utf8-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const client = startClient(t);
+  const reply = await client.request('tools/call', {
+    name: 'sb_run',
+    arguments: { command: `printf '中🦀%.0s' {1..20000}`, cwd: dir, timeoutMs: 10000 },
+  });
+  const text = reply.result.content[0].text;
+  assert.equal(reply.result.isError, false);
+  assert.match(text, /已省略/);
+  assert.ok(Buffer.byteLength(text, 'utf8') < 96 * 1024, `returned ${Buffer.byteLength(text, 'utf8')} bytes`);
+  assert.doesNotMatch(text, /\uFFFD/);
+  if (typeof text.isWellFormed === 'function') assert.ok(text.isWellFormed());
+  await client.close();
+});
+
+test('sb_pkg clamps package-manager output by UTF-8 bytes', async (t) => {
+  const bin = await mkdtemp(path.join(tmpdir(), 'sb-pkg-utf8-'));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  const fake = path.join(bin, 'pacman');
+  await writeFile(fake, "#!/bin/bash\nprintf '中🦀%.0s' {1..20000}\n", { mode: 0o755 });
+  const client = startClient(t, { ...process.env, PATH: `${bin}:${process.env.PATH || ''}` });
+  const reply = await client.request('tools/call', {
+    name: 'sb_pkg',
+    arguments: { manager: 'pacman', action: 'list' },
+  });
+  const text = reply.result.content[0].text;
+  assert.equal(reply.result.isError, false);
+  assert.match(text, /已省略/);
+  assert.ok(Buffer.byteLength(text, 'utf8') < 96 * 1024, `returned ${Buffer.byteLength(text, 'utf8')} bytes`);
+  assert.doesNotMatch(text, /\uFFFD/);
+  if (typeof text.isWellFormed === 'function') assert.ok(text.isWellFormed());
   await client.close();
 });
 

@@ -25,6 +25,7 @@ const HEAD = 48 * 1024;
 const TAIL = 16 * 1024;
 const MAX_READ = 64 * 1024;
 const activeChildren = new Set();
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 const TOOLS = [
   {
@@ -44,12 +45,12 @@ const TOOLS = [
   },
   {
     name: 'sb_read',
-    description: 'read a text file (cap 64 KB, head/tail elision)',
+    description: 'read a text file (cap 64 KB, truncated)',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'absolute path inside' },
-        maxBytes: { type: 'integer', description: 'default 65536' },
+        maxBytes: { type: 'integer', description: 'default 65536', maximum: MAX_READ },
       },
       required: ['path'],
     },
@@ -97,18 +98,69 @@ const TOOLS = [
   },
 ];
 
+/** Bytes one code point takes in UTF-8; a lone surrogate is replaced by U+FFFD, which is three bytes. */
+function utf8Bytes(cp) {
+  return cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+}
+
+/** Longest prefix of text that fits in maxBytes without cutting a code point or a surrogate pair. */
+function utf8Prefix(text, maxBytes) {
+  let bytes = 0;
+  let end = 0;
+  while (end < text.length) {
+    const cp = text.codePointAt(end);
+    const width = cp > 0xffff ? 2 : 1;
+    const size = utf8Bytes(cp);
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    end += width;
+  }
+  return { text: text.slice(0, end), bytes };
+}
+
+/** Longest suffix of text that fits in maxBytes without cutting a code point or a surrogate pair. */
+function utf8Suffix(text, maxBytes) {
+  let bytes = 0;
+  let start = text.length;
+  while (start > 0) {
+    let from = start - 1;
+    const low = text.charCodeAt(from);
+    if (low >= 0xdc00 && low <= 0xdfff && from > 0) {
+      const high = text.charCodeAt(from - 1);
+      if (high >= 0xd800 && high <= 0xdbff) from -= 1;
+    }
+    const size = utf8Bytes(text.codePointAt(from));
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    start = from;
+  }
+  return { text: text.slice(start), bytes };
+}
+
 /** Keep the head and the tail of a long text, the same rule the app uses for transcripts (8 KB / 2 KB there). */
 function clamp(text, limit = MAX_TEXT) {
-  if (text.length <= limit) return text;
-  const head = text.slice(0, HEAD);
-  const tail = text.slice(-TAIL);
-  const dropped = text.slice(HEAD, text.length - TAIL);
+  const total = Buffer.byteLength(text, 'utf8');
+  if (total <= limit) return text;
+  const head = utf8Prefix(text, HEAD);
+  const tail = utf8Suffix(text, TAIL);
+  const dropped = text.slice(head.text.length, text.length - tail.text.length);
   const lines = dropped.split('\n').length;
-  return `${head}\n…已省略 ${lines} 行（${dropped.length} 字符）…\n${tail}`;
+  const droppedBytes = total - head.bytes - tail.bytes;
+  return `${head.text}\n…已省略 ${lines} 行（${droppedBytes} 字节）…\n${tail.text}`;
 }
 
 function textResult(text, isError = false) {
   return { content: [{ type: 'text', text: clamp(text) }], isError };
+}
+
+/** True when a buffer is valid UTF-8; binary reads are reported as metadata instead of a replacement-character flood. */
+function isUtf8(buffer) {
+  try {
+    utf8Decoder.decode(buffer);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Kill a child and everything it started, not only the shell. Commands routinely spawn pipelines and background jobs. */
@@ -126,9 +178,33 @@ function killGroup(child) {
   }
 }
 
-function appendCapped(text, chunk, cap) {
-  if (text.length >= cap) return text;
-  return text + chunk.toString('utf8').slice(0, cap - text.length);
+/** Drop an incomplete trailing UTF-8 sequence, so a byte cap cuts between characters and not inside one. */
+function trimIncompleteUtf8(buffer) {
+  let end = buffer.length;
+  while (end > 0 && (buffer[end - 1] & 0xc0) === 0x80) end -= 1;
+  if (end === 0) return buffer;
+  const lead = buffer[end - 1];
+  const needed = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+  return buffer.length - (end - 1) < needed ? buffer.subarray(0, end - 1) : buffer;
+}
+
+/** Bounded byte capture for a child stream; decoding happens once at the end, so chunk boundaries cannot split a character. */
+function captureBytes(cap) {
+  const chunks = [];
+  let size = 0;
+  return {
+    append(chunk) {
+      if (size >= cap) return;
+      const take = Math.min(chunk.length, cap - size);
+      if (take > 0) {
+        chunks.push(chunk.subarray(0, take));
+        size += take;
+      }
+    },
+    text() {
+      return trimIncompleteUtf8(Buffer.concat(chunks)).toString('utf8');
+    },
+  };
 }
 
 /** Shared, bounded process runner. The caller supplies argv; no shell is involved unless it explicitly asks for bash. */
@@ -137,8 +213,8 @@ function runProcess(program, argv, options, timeoutMs, defaultLimit, maxLimit) {
     const limit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, maxLimit) : defaultLimit;
     const child = spawn(program, argv, { ...options, detached: process.platform !== 'win32' });
     activeChildren.add(child);
-    let out = '';
-    let err = '';
+    const out = captureBytes(4 * 1024 * 1024);
+    const err = captureBytes(1024 * 1024);
     let timedOut = false;
     let settled = false;
     const finish = (code, extraErr = '') => {
@@ -146,18 +222,14 @@ function runProcess(program, argv, options, timeoutMs, defaultLimit, maxLimit) {
       settled = true;
       clearTimeout(timer);
       activeChildren.delete(child);
-      resolve({ code, out, err: err + extraErr, timedOut });
+      resolve({ code, out: out.text(), err: err.text() + extraErr, timedOut });
     };
     const timer = setTimeout(() => {
       timedOut = true;
       killGroup(child);
     }, limit);
-    child.stdout.on('data', (b) => {
-      out = appendCapped(out, b, 4 * 1024 * 1024);
-    });
-    child.stderr.on('data', (b) => {
-      err = appendCapped(err, b, 1024 * 1024);
-    });
+    child.stdout.on('data', (b) => out.append(b));
+    child.stderr.on('data', (b) => err.append(b));
     child.once('error', (e) => finish(-1, e.message));
     child.once('close', (code) => finish(code ?? -1));
   });
@@ -205,7 +277,12 @@ async function callTool(name, args) {
           total += bytesRead;
         }
         const truncated = total > max;
-        const shown = buf.subarray(0, Math.min(total, max)).toString('utf8');
+        const raw = buf.subarray(0, Math.min(total, max));
+        const textBytes = truncated ? trimIncompleteUtf8(raw) : raw;
+        if (raw.includes(0) || !isUtf8(textBytes)) {
+          return textResult(`binary file: ${args.path} (${total} bytes read; use sb_run with xxd or base64)`);
+        }
+        const shown = textBytes.toString('utf8');
         return textResult(shown + (truncated ? `\n…truncated at ${max} bytes…` : ''));
       } finally {
         await file.close();
