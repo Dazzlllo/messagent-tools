@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "linux-sandbox",
-  "version": "2026.9",
+  "version": "2026.10",
   "sha256": "",
   "command": [
     "${LIBDIR}/libproot.so",
