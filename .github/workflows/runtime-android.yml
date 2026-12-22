@@ -12,6 +12,10 @@ on:
         description: bun version (the compile embeds this runtime)
         required: true
         default: 1.4.5
+      ripgrep_version:
+        description: ripgrep version (the runtime package carries this binary)
+        required: true
+        default: 15.1.0
       publish:
         description: publish the runtime archive as a GitHub release asset
         type: boolean
@@ -24,6 +28,10 @@ on:
       bun_version:
         required: true
         type: string
+      ripgrep_version:
+        required: false
+        type: string
+        default: 15.1.0
       publish:
         required: false
         type: boolean
@@ -45,6 +53,23 @@ jobs:
           echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
           "$HOME/.bun/bin/bun" --version
 
+      - name: Fetch the pinned ripgrep
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/ripgrep"
+          mkdir -p "$dir"
+          name="rg-${{ inputs.ripgrep_version }}-arm64-android"
+          gh release download "rg-v${{ inputs.ripgrep_version }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "$name" \
+            --pattern "$name.sha256" \
+            --dir "$dir"
+          ( cd "$dir" && sha256sum -c "$name.sha256" )
+          chmod +x "$dir/$name"
+          echo "RIPGREP_ANDROID=$dir/$name" >> "$GITHUB_ENV"
+
       - name: Build the runtime
         env:
           OPENCODE_TAG: ${{ inputs.opencode_tag }}
@@ -63,6 +88,7 @@ jobs:
           test "$interp" = "/system/bin/linker64" || { echo "not an Android PIE: $interp"; exit 1; }
           ART=$(find "$RUNNER_TEMP/runtime-line/artifacts" -name 'runtime-*.tar.gz' | head -1)
           test -n "$ART"
+          tar -tzf "$ART" | grep -E '/bin/rg$' >/dev/null || { echo "runtime has no bin/rg"; exit 1; }
           sha256sum "$ART"
           version="${{ inputs.opencode_tag }}"
           version="${version#v}"

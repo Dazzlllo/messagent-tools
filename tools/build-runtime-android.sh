@@ -58,8 +58,9 @@ steps
   3. apply our android patches to the checkout (tools/runtime-android/apply-patches.py)
   4. bun run script/build.ts with OPENCODE_TARGET=linux-arm64-android -> bin/opencode
   5. verify the binary is an Android PIE: interpreter /system/bin/linker64
-  6. tools/pack-runtime.sh stage <version>     -> runtime-<version>.tar.gz
-  7. publish it as a release asset (GitHub supplies its sha256 digest)
+  6. stage Android ripgrep as bin/rg (prebuilt RIPGREP_ANDROID or tools/runtime-android/build-ripgrep.sh)
+  7. tools/pack-runtime.sh stage <version>     -> runtime-<version>.tar.gz
+  8. publish it as a release asset (GitHub supplies its sha256 digest)
 EOF
 }
 
@@ -135,6 +136,18 @@ fi
 # app stages the Android helper separately (tools/stage-runtime.sh in the app repository).
 python3 "${ROOT}/tools/extract-embedded-pty.py" "${BIN}" "${STAGE}/${VERSION}/bin/opencode-pty" 2>/dev/null || \
   echo "note: this build embeds no pty helper; the app stages the Android helper separately (README.md)" >&2
+
+# Ripgrep is part of the runtime package, not a separate APK asset: a runtime hot update can then change the search
+# backend too. The daemon's fixed launcher runs this file through the system linker (or directly for the bundled seed).
+RG="${RIPGREP_ANDROID:-}"
+if [ -z "${RG}" ] || [ ! -x "${RG}" ]; then
+  bash "${ROOT}/tools/runtime-android/build-ripgrep.sh" --out "${OUT}/artifacts"
+  RG="${OUT}/artifacts/rg-android"
+fi
+[ -x "${RG}" ] || { echo "no android ripgrep to stage in the runtime" >&2; exit 1; }
+cp "${RG}" "${STAGE}/${VERSION}/bin/rg"
+chmod +x "${STAGE}/${VERSION}/bin/rg"
+echo "rg: ${STAGE}/${VERSION}/bin/rg ($(stat -c%s "${STAGE}/${VERSION}/bin/rg") bytes)" >&2
 
 bash "${ROOT}/tools/pack-runtime.sh" "${STAGE}/${VERSION}" "${VERSION}" "${ARTIFACTS}" >/dev/null
 echo "next: publish runtime-<version>.tar.gz as a release asset and run the device regression list in README.md" >&2
