@@ -97,3 +97,9 @@ jobs:
           BODY="${BODY}"$'\n'"upstream-fingerprint: ${FINGERPRINT}"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "rootfs archarm ${VERSION}" --notes "$BODY"
           gh release upload "$TAG" "$ARTIFACT" --clobber
+
+      - name: Keep only the newest rootfs release
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash tools/prune-releases.sh '^rootfs-archarm-[0-9]' 1

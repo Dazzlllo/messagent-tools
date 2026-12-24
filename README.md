@@ -31,6 +31,10 @@ When `publish` is false the archive is available as a GitHub Actions artifact fo
 The app reads releases through the GitHub releases API and verifies each downloaded archive
 against the release asset's `sha256` digest; no catalog file is needed.
 
+A successful publish prunes older releases of that artifact type, so the runtime, sandbox bundle and rootfs release
+lists hold only the newest version. The `rg-v*` release is a pinned build input rather than an automated build; keep
+only the current ripgrep version there too.
+
 ## Local builds
 
 ```sh
