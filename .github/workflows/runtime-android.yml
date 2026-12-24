@@ -13,7 +13,7 @@ on:
         required: true
         default: 1.4.5
       ripgrep_version:
-        description: ripgrep version (the runtime package carries this binary)
+        description: ripgrep version compiled into the runtime package
         required: true
         default: 15.1.0
       publish:
@@ -56,27 +56,21 @@ jobs:
           echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
           "$HOME/.bun/bin/bun" --version
 
-      - name: Fetch the pinned ripgrep
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/ripgrep"
-          mkdir -p "$dir"
-          name="rg-${{ inputs.ripgrep_version }}-arm64-android"
-          gh release download "rg-v${{ inputs.ripgrep_version }}" \
-            --repo "$GITHUB_REPOSITORY" \
-            --pattern "$name" \
-            --pattern "$name.sha256" \
-            --dir "$dir"
-          ( cd "$dir" && sha256sum -c "$name.sha256" )
-          chmod +x "$dir/$name"
-          echo "RIPGREP_ANDROID=$dir/$name" >> "$GITHUB_ENV"
+      - name: Install the Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;28.2.13676358'
+
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@1.90.0
+        with:
+          targets: aarch64-linux-android
 
       - name: Build the runtime
         env:
           OPENCODE_TAG: ${{ inputs.opencode_tag }}
           BUN_VERSION: ${{ inputs.bun_version }}
+          RIPGREP_TAG: ${{ inputs.ripgrep_version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash tools/build-runtime-android.sh --out "$RUNNER_TEMP/runtime-line"

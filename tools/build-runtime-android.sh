@@ -16,8 +16,10 @@
 #
 #   usage: tools/build-runtime-android.sh [--dry-run] [--out DIR]
 #
-# Prerequisites on the build host (a normal x86_64 or aarch64 Linux box; no NDK needed for the bundle step):
-#   bun (the pinned version), git, python3, tar, sha256sum. The phone-side smoke test happens on a device, not here.
+# Prerequisites on the build host (a normal x86_64 or aarch64 Linux box):
+#   bun (the pinned version), git, python3, tar, sha256sum; Rust 1.90 with the aarch64-linux-android target and NDK r28
+#   for the ripgrep step, unless RIPGREP_ANDROID supplies a prebuilt executable. The phone-side smoke test happens on a
+#   device, not here.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

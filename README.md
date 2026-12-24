@@ -4,7 +4,6 @@ This repository only contains automated build inputs and workflows for the **too
 Messagent phone app downloads at runtime:
 
 - `runtime-<version>.tar.gz` — the opencode runtime compiled for Android aarch64/bionic, including its `bin/rg`
-- `rg-<version>-arm64-android` — the pinned ripgrep binary carried by runtime packages
 - `linux-sandbox-<version>.tar.gz` — the Linux userland MCP server bundle
 - `rootfs-<id>-<version>.tar.gz` — the Arch Linux ARM aarch64 rootfs with the current official Node build embedded
 
@@ -22,7 +21,7 @@ webhook starts a build.
 
 | Workflow | Inputs | Output |
 |---|---|---|
-| `runtime-android` | `opencode_tag` (default `v2.5.1`), `bun_version` (default `1.4.5`), `ripgrep_version` (default `15.1.0`), `publish` | builds the bionic runtime, verifies its Android ELF interpreter, stages the pinned Android ripgrep as `bin/rg`, and packs `runtime-<ver>.tar.gz`; `publish=true` uploads it to the release `runtime-v<ver>` |
+| `runtime-android` | `opencode_tag` (default `v2.5.1`), `bun_version` (default `1.4.5`), `ripgrep_version` (default `15.1.0`), `publish` | builds the bionic runtime, compiles the pinned ripgrep as `bin/rg`, verifies the Android ELF interpreter, and packs `runtime-<ver>.tar.gz`; `publish=true` uploads it to the release `runtime-v<ver>` |
 | `sandbox-bundle` | `version` (default `2026.10`), `publish` | packs `linux-sandbox-<ver>.tar.gz` from `sandbox-bundle/`; `publish=true` uploads it to the release `sandbox-<ver>` |
 | `rootfs-archarm` | `version`, `node_version`, `upstream_fingerprint`, `publish` | downloads Arch Linux ARM aarch64 latest + official Node linux-arm64, prunes docs/firmware, packs `rootfs-archarm-<ver>.tar.gz`; `publish=true` uploads it to the release `rootfs-archarm-<ver>` |
 | `upstream-watchdog` | scheduled hourly at minute 23 UTC | checks opencode's latest release (builds runtime if its release asset is absent), Node latest (rootfs rebuilds on the next hourly check when the Node version changes) and Arch Linux ARM latest (rootfs rebuilds after a full month only when the upstream fingerprint changes), then calls the relevant reusable build workflow |
@@ -32,15 +31,13 @@ The app reads releases through the GitHub releases API and verifies each downloa
 against the release asset's `sha256` digest; no catalog file is needed.
 
 A successful publish prunes older releases of that artifact type, so the runtime, sandbox bundle and rootfs release
-lists hold only the newest version. The `rg-v*` release is a pinned build input rather than an automated build; keep
-only the current ripgrep version there too.
+lists hold only the newest version.
 
 ## Local builds
 
 ```sh
-# runtime (with a prebuilt ripgrep, or let it build the pinned source)
-RIPGREP_ANDROID=/path/to/rg-15.1.0-arm64-android \
-  bash tools/build-runtime-android.sh --out "$PWD/.cache/runtime-line"
+# runtime (builds the pinned ripgrep unless RIPGREP_ANDROID points at a local binary)
+bash tools/build-runtime-android.sh --out "$PWD/.cache/runtime-line"
 # -> .cache/runtime-line/artifacts/runtime-<ver>.tar.gz
 
 # sandbox bundle
