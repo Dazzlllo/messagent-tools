@@ -1,0 +1,62 @@
+NOTICE — Messagent tools
+========================
+
+Messagent tools is licensed under the **GNU Affero General Public License v3.0 only**
+(`AGPL-3.0-only`, see `LICENSE`). That covers every file this repository owns: the build recipes,
+workflows, packers, the sandbox MCP server and the documentation.
+
+The workflows publish standalone tool artifacts. Those artifacts contain or are assembled from
+upstream open-source components. The components keep their own licences; this project does not
+relicense them.
+
+Runtime archive (`runtime-*.tar.gz`)
+------------------------------------
+- **opencode runtime** — MIT. Built from the pinned upstream tag (default `v2.5.1`).
+  Source: <https://github.com/anomalyco/opencode>.
+- **Bun** — MIT for Bun itself. The Bun binary embeds JavaScriptCore/WebKit under LGPL-2 and
+  statically links further libraries listed in Bun's own licence notice. The complete upstream
+  notice, including the relinking instructions, is at `third-party/bun/LICENSE.md`.
+  Source: <https://github.com/oven-sh/bun>.
+- **ripgrep** — Unlicense OR MIT. Built from the pinned upstream tag (default `15.1.0`) and
+  staged as `bin/rg` in the runtime package. Source: <https://github.com/BurntSushi/ripgrep>.
+- **opencode-pty helper** — MIT, when the upstream build supplies or embeds it.
+  Source: <https://github.com/anomalyco/opencode>.
+
+The runtime build resolves opencode's npm dependencies from its upstream lockfile. Their licence
+files are part of that upstream build input.
+
+Ripgrep archive (`rg-<version>-arm64-android`)
+----------------------------------------------
+- **ripgrep** — Unlicense OR MIT. Source: <https://github.com/BurntSushi/ripgrep>.
+
+Root filesystem archive (`rootfs-archarm-*.tar.gz`)
+--------------------------------------------------
+- **Arch Linux ARM packages** — each package keeps its own licence. The rootfs is an aggregate,
+  not a single licensed work. Package licence files remain under `/usr/share/licenses` in the
+  archive, and the pacman database records the package metadata. Source packages are available
+  from the Arch Linux package sources.
+- **Node.js** — MIT for Node.js, together with the third-party licences recorded in Node's
+  `LICENSE`. The official linux-arm64 release used by the build keeps that file at
+  `/opt/node-runtime/LICENSE`. Source: <https://github.com/nodejs/node>.
+
+Sandbox bundle (`linux-sandbox-*.tar.gz`)
+------------------------------------------
+- Project code only, under AGPL-3.0-only. It uses the Node.js standard library and does not bundle
+  a third-party npm package.
+
+Build tools and CI actions are not part of the published artifacts.
+
+Licence texts
+-------------
+- `third-party/opencode/LICENSE`
+- `third-party/bun/LICENSE.md`
+- `third-party/ripgrep/UNLICENSE`
+- `third-party/ripgrep/LICENSE-MIT`
+- `third-party/node/LICENSE`
+
+`third-party/README.md` records how the component texts are maintained, and
+`docs/LICENSE-MATRIX.md` lists the components and their source routes. The build guard
+`tools/licence-guard.mjs` checks that this evidence is present.
+
+Report a licensing problem by opening an issue in this repository with the component and the
+evidence. A licensing defect in a release is treated like a build defect.

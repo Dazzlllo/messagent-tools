@@ -87,4 +87,6 @@ and Node's published SHA-256 before unpacking either.
 
 ## License
 
-AGPL-3.0-only, see `LICENSE`; source file headers carry the same SPDX identifier.
+AGPL-3.0-only for this repository, see `LICENSE`; source file headers carry the same SPDX
+identifier. The built artifacts also contain or aggregate upstream components with their own
+licences; see `NOTICE`, `docs/LICENSE-MATRIX.md` and `third-party/`.
