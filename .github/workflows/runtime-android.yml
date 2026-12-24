@@ -47,6 +47,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check licence evidence
+        run: node tools/licence-guard.mjs
+
       - name: Install the pinned bun
         run: |
           curl -fsSL https://bun.sh/install | bash -s "bun-v${{ inputs.bun_version }}"

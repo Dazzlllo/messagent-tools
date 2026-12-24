@@ -47,6 +47,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check licence evidence
+        run: node tools/licence-guard.mjs
+
       - name: Build the rootfs
         env:
           VERSION: ${{ inputs.version }}

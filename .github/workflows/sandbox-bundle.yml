@@ -26,6 +26,9 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Check licence evidence
+        run: node tools/licence-guard.mjs
+
       - name: Test the MCP server
         run: node --test sandbox-bundle/server.test.mjs
 
