@@ -17,22 +17,26 @@ server.test.mjs       stdio behavior tests (not packed)
 | backend | argv | needs |
 |---|---|---|
 | `root` | `${SU} -c "exec /system/bin/sh ${BUNDLE}/bin/root-launch.sh"` | a granted `su` (magisk / KernelSU / APatch) |
-| `userland` | `${LIBDIR}/libproot.so -r ${ROOTFS} -b /dev -b /proc -b /sys -b ${BUNDLE} … node server.mjs` | nothing — proot ships in the app's `jniLibs` |
+| `userland` | `${LIBDIR}/libproot.so -r ${ROOTFS} -0 -b /dev -b ${BUNDLE}/tmp/shm:/dev/shm -b /proc -b /sys -b ${BUNDLE} … node server.mjs` | nothing — proot ships in the app's `jniLibs` |
 
-The daemon picks: `rootCommand` when `-sandbox-root` found a remembered grant, otherwise `command`. A declined dialog
-downgrades speed, never function. Measured on the development phone (3000 `statSync`, same tree): proot **1.13 s**,
-chroot **0.19 s**.
+The daemon picks: `rootCommand` when `-sandbox-root` found a remembered grant, otherwise `command`. proot runs with
+fake uid 0 (`-0`) while the host stays the app uid, so `sb_pkg` can pass a package manager's root check without adding
+capabilities. `/dev/shm` is an app-owned directory under the bundle and `TMPDIR` points at the guest's `/tmp`. The
+privileged launcher chowns and `restorecon`s the rootfs around its server lifetime; files it creates as root therefore
+remain usable after switching back to proot. Measured on the development phone (3000 `statSync`, same tree): proot
+**1.13 s**, chroot **0.19 s**.
 
 ## Placeholders
 
 `${BUNDLE}` this directory · `${ROOTFS}` the active root filesystem · `${LIBDIR}` the app's `nativeLibraryDir` ·
-`${LIBALIAS}` `<root>/sandbox/lib` (the `libtalloc.so.2` alias an APK cannot ship) · `${SU}` the trusted `su` binary.
+`${LIBALIAS}` `<root>/sandbox/lib` (the `libtalloc.so.2` alias an APK cannot ship) · `${SU}` the trusted `su` binary ·
+`${APP_UID}` and `${APP_GID}` the app's numeric identity, used by the privileged launcher to normalize the rootfs.
 They are expanded in `command`, `rootCommand` **and** in every `env` value.
 
 ## Build and install
 
 ```sh
-sandbox-bundle/build.sh 2026.10                     # → sandbox-bundle/dist/linux-sandbox-2026.10.tar.gz
+sandbox-bundle/build.sh 2026.11                     # → sandbox-bundle/dist/linux-sandbox-2026.11.tar.gz
 # on the phone (or through the app's Sandbox screen → Install a bundle):
 messagentd -root <files>/opencode -sandbox-install <unpacked bundle dir>
 ```

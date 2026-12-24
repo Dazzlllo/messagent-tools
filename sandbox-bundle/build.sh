@@ -16,7 +16,7 @@ VERSION="${1:-2026.1}"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
-mkdir -p "$STAGE/bin" "$HERE/dist"
+mkdir -p "$STAGE/bin" "$STAGE/tmp/shm" "$HERE/dist"
 cp "$HERE/sandbox.json" "$HERE/server.mjs" "$STAGE/"
 cp "$HERE/bin/root-launch.sh" "$HERE/bin/root-inner.sh" "$STAGE/bin/"
 chmod 755 "$STAGE/bin/root-launch.sh" "$STAGE/bin/root-inner.sh"

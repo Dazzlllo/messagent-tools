@@ -1,14 +1,17 @@
 {
   "schema": 1,
   "id": "linux-sandbox",
-  "version": "2026.10",
+  "version": "2026.11",
   "sha256": "",
   "command": [
     "${LIBDIR}/libproot.so",
     "-r",
     "${ROOTFS}",
+    "-0",
     "-b",
     "/dev",
+    "-b",
+    "${BUNDLE}/tmp/shm:/dev/shm",
     "-b",
     "/proc",
     "-b",
@@ -42,7 +45,10 @@
     "TERM": "xterm-256color",
     "PROOT_TMP_DIR": "${BUNDLE}/tmp",
     "PROOT_LOADER": "${LIBDIR}/libproot-loader.so",
-    "SB_TOOLCHAIN": "${TOOLCHAIN}"
+    "TMPDIR": "/tmp",
+    "SB_TOOLCHAIN": "${TOOLCHAIN}",
+    "SB_APP_UID": "${APP_UID}",
+    "SB_APP_GID": "${APP_GID}"
   },
-  "notes": "Linux userland MCP server — proot without root, chroot through su when root is granted; the active toolchain (node) is bound at /opt/node"
+  "notes": "Linux userland MCP server — proot with a guest uid 0 while the host stays the app uid, chroot through su when root is granted; the active toolchain (node) is bound at /opt/node and /dev/shm is app-private"
 }

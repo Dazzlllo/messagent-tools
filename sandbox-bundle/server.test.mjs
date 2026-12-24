@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -213,4 +213,22 @@ test('stdin EOF terminates an in-flight command instead of leaving it detached',
   const started = Date.now();
   await client.close();
   assert.ok(Date.now() - started < 2500, 'server waited for the command after its client disconnected');
+});
+
+test('the bundle manifest carries the proot compatibility settings', async () => {
+  const manifest = JSON.parse(await readFile(new URL('./sandbox.json', import.meta.url), 'utf8'));
+  assert.ok(manifest.command.includes('-0'), 'proot must present a fake root so sb_pkg can use a package manager');
+  assert.ok(manifest.command.some((arg, index) => arg === '-b'
+    && manifest.command[index + 1] === '${BUNDLE}/tmp/shm:/dev/shm'), 'the guest must get a private /dev/shm');
+  assert.equal(manifest.env.TMPDIR, '/tmp');
+  assert.equal(manifest.env.SB_APP_UID, '${APP_UID}');
+  assert.equal(manifest.env.SB_APP_GID, '${APP_GID}');
+});
+
+test('the privileged launcher normalizes files before and after the guest', async () => {
+  const script = await readFile(new URL('./bin/root-inner.sh', import.meta.url), 'utf8');
+  assert.match(script, /chown" -hR/);
+  assert.match(script, /restorecon" -R -D/);
+  assert.match(script, /normalize_rootfs/);
+  assert.match(script, /normalize_rootfs\n\nif \[ "\$\{SB_SANDBOX_MOUNTS/);
 });
