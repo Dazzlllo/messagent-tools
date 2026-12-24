@@ -146,7 +146,7 @@ function clamp(text, limit = MAX_TEXT) {
   const dropped = text.slice(head.text.length, text.length - tail.text.length);
   const lines = dropped.split('\n').length;
   const droppedBytes = total - head.bytes - tail.bytes;
-  return `${head.text}\n…已省略 ${lines} 行（${droppedBytes} 字节）…\n${tail.text}`;
+  return `${head.text}\n…${lines} line(s) omitted (${droppedBytes} bytes)…\n${tail.text}`;
 }
 
 function textResult(text, isError = false) {
