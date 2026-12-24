@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { stat } from 'node:fs/promises';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -160,6 +161,28 @@ test('sb_pkg clamps package-manager output by UTF-8 bytes', async (t) => {
   await client.close();
 });
 
+test('sb_pkg initializes a missing pacman keyring once before an install', async (t) => {
+  const bin = await mkdtemp(path.join(tmpdir(), 'sb-pkg-keyring-'));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  const keyring = path.join(bin, 'keyring');
+  const log = path.join(bin, 'calls');
+  await writeFile(path.join(bin, 'pacman-key'), `#!/bin/bash\nprintf 'pacman-key %s\\n' "$*" >> '${log}'\n`, { mode: 0o755 });
+  await writeFile(path.join(bin, 'pacman'), `#!/bin/bash\nprintf 'pacman %s\\n' "$*" >> '${log}'\nexit 0\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH || ''}`, MESSAGENT_PACMAN_KEYRING: keyring };
+  const client = startClient(t, env);
+  for (let i = 0; i < 2; i++) {
+    const reply = await client.request('tools/call', {
+      name: 'sb_pkg',
+      arguments: { manager: 'pacman', action: 'install', names: ['tree'] },
+    });
+    assert.equal(reply.result.isError, false);
+  }
+  assert.equal((await readFile(log, 'utf8')).trim().split('\n').join('|'),
+    'pacman-key --init|pacman-key --populate archlinuxarm|pacman -S --needed --noconfirm tree|pacman -S --needed --noconfirm tree');
+  await stat(path.join(keyring, '.messagent-populated'));
+  await client.close();
+});
+
 test('sb_pkg refuses option-shaped names before invoking a package manager', async (t) => {
   const client = startClient(t);
   const reply = await client.request('tools/call', {
@@ -218,6 +241,7 @@ test('stdin EOF terminates an in-flight command instead of leaving it detached',
 test('the bundle manifest carries the proot compatibility settings', async () => {
   const manifest = JSON.parse(await readFile(new URL('./sandbox.json', import.meta.url), 'utf8'));
   assert.ok(manifest.command.includes('-0'), 'proot must present a fake root so sb_pkg can use a package manager');
+  assert.ok(manifest.command.includes('--kill-on-exit'), 'proot must kill guest daemons when its server exits');
   assert.ok(manifest.command.some((arg, index) => arg === '-b'
     && manifest.command[index + 1] === '${BUNDLE}/tmp/shm:/dev/shm'), 'the guest must get a private /dev/shm');
   assert.equal(manifest.env.TMPDIR, '/tmp');

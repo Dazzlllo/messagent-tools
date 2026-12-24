@@ -247,6 +247,40 @@ function runProgram(program, argv, timeoutMs) {
   return runProcess(program, argv, { cwd: '/', env: process.env }, timeoutMs, 10 * 60 * 1000, 15 * 60 * 1000);
 }
 
+/** Location of pacman's GnuPG home. The environment override exists so the stdio tests can watch the preflight without
+ * touching a host's own /etc. */
+const PACMAN_KEYRING = process.env.MESSAGENT_PACMAN_KEYRING || '/etc/pacman.d/gnupg';
+const PACMAN_KEYRING_MARKER = `${PACMAN_KEYRING}/.messagent-populated`;
+
+/**
+ * The stock Arch Linux ARM rootfs carries the keyring packages but not an initialized GnuPG home, so the first `pacman
+ * -S` fails with "Public keyring not found". A package install waits for that one-time setup; the marker keeps later
+ * calls from repeating it. The marker is written only after both commands succeed, so an interrupted run retries.
+ * Returns null when the keyring is usable, or a sentence plus the command output when setup failed.
+ */
+async function ensurePacmanKeyring(timeoutMs) {
+  try {
+    await stat(PACMAN_KEYRING_MARKER);
+    return null;
+  } catch {
+    // Not initialized yet, or the marker is gone: run the idempotent setup.
+  }
+  for (const args of [['--init'], ['--populate', 'archlinuxarm']]) {
+    const r = await runProgram('pacman-key', args, timeoutMs);
+    if (r.code !== 0 || r.timedOut) {
+      const body = [r.out, r.err].filter(Boolean).join('\n') || '(no output)';
+      return `pacman-key ${args.join(' ')} failed (exit ${r.code}${r.timedOut ? ', timed out' : ''})\n${body}`;
+    }
+  }
+  try {
+    await mkdir(PACMAN_KEYRING, { recursive: true });
+    await writeFile(PACMAN_KEYRING_MARKER, 'initialized by the Messagent sandbox\n', 'utf8');
+  } catch {
+    // A read-only keyring directory can still be usable; the next install retries the idempotent setup instead.
+  }
+  return null;
+}
+
 async function callTool(name, args) {
   switch (name) {
     case 'sb_run': {
@@ -332,6 +366,10 @@ async function callTool(name, args) {
           : action === 'install' ? ['install', '-y', ...names]
             : ['remove', '-y', ...names];
       const program = manager === 'pacman' ? 'pacman' : action === 'list' ? 'dpkg' : 'apt-get';
+      if (manager === 'pacman' && action === 'install') {
+        const keyringProblem = await ensurePacmanKeyring(args?.timeoutMs);
+        if (keyringProblem) return textResult(keyringProblem, true);
+      }
       const r = await runProgram(program, argv, args?.timeoutMs);
       const parts = [`exit ${r.code}`];
       if (r.out) parts.push(r.out);

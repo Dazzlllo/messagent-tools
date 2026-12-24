@@ -1,13 +1,14 @@
 {
   "schema": 1,
   "id": "linux-sandbox",
-  "version": "2026.11",
+  "version": "2026.12",
   "sha256": "",
   "command": [
     "${LIBDIR}/libproot.so",
     "-r",
     "${ROOTFS}",
     "-0",
+    "--kill-on-exit",
     "-b",
     "/dev",
     "-b",
