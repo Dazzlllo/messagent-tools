@@ -20,11 +20,14 @@ server.test.mjs       stdio behavior tests (not packed)
 | `userland` | `${LIBDIR}/libproot.so -r ${ROOTFS} -0 -b /dev -b ${BUNDLE}/tmp/shm:/dev/shm -b /proc -b /sys -b ${BUNDLE} … node server.mjs` | nothing — proot ships in the app's `jniLibs` |
 
 The daemon picks: `rootCommand` when `-sandbox-root` found a remembered grant, otherwise `command`. proot runs with
-fake uid 0 (`-0`) and `--kill-on-exit` while the host stays the app uid, so `sb_pkg` can pass a package manager's root check without adding
-capabilities. The first `sb_pkg` install initializes pacman's missing keyring before it runs pacman. `/dev/shm` is an app-owned directory under the bundle and `TMPDIR` points at the guest's `/tmp`. The
-privileged launcher chowns and `restorecon`s the rootfs around its server lifetime; files it creates as root therefore
-remain usable after switching back to proot. Measured on the development phone (3000 `statSync`, same tree): proot
-**1.13 s**, chroot **0.19 s**.
+fake uid 0 (`-0`) and `--kill-on-exit` while the host stays the app uid, so `sb_pkg` can pass a package manager's
+root check without adding capabilities. The first `sb_pkg` install initializes pacman's missing keyring before it runs
+pacman. `/dev/shm` is an app-owned directory under the bundle and `TMPDIR` points at the guest's `/tmp`. POSIX named
+semaphores remain unavailable through proot because glibc publishes them with `link()`, which Android's SELinux policy
+denies for an app on its own data files; Python's multiprocessing locks, queues and pools depend on them and fail in
+this backend. POSIX shared memory without named semaphores works. The privileged launcher chowns and `restorecon`s the
+rootfs around its server lifetime; files it creates as root therefore remain usable after switching back to proot.
+Measured on the development phone (3000 `statSync`, same tree): proot **1.13 s**, chroot **0.19 s**.
 
 ## Placeholders
 
