@@ -76,6 +76,9 @@ workflow installs it). The bundle build and its MCP server tests need `node`. Th
 `gpg`: it pins the Arch Linux ARM signing fingerprint and verifies both the upstream tarball signature
 and Node's published SHA-256 before unpacking either.
 
+The watchdog retries transient transport failures. Its Arch Linux ARM metadata check tries both official
+redirectors before failing, so one unreachable GeoIP mirror does not discard an hourly run.
+
 ## Device regression list after a runtime update
 
 1. `opencode --version` and `/api/info` report the new version.

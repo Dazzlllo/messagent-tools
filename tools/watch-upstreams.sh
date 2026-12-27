@@ -5,14 +5,21 @@
 set -euo pipefail
 REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 : "${GH_TOKEN:?GH_TOKEN is required}"
-API="https://api.github.com"
+API="${GITHUB_API_URL:-https://api.github.com}"
 auth=(-H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+
+# An hourly check must survive a transient DNS failure, reset connection or GeoIP-selected mirror outage. Retry every
+# request instead of turning one bad redirect hop into a failed workflow. Callers still set a per-request max-time.
+CURL=(curl --fail --silent --show-error --location
+  --retry "${WATCH_RETRIES:-3}" --retry-delay "${WATCH_RETRY_DELAY:-5}"
+  --retry-max-time "${WATCH_RETRY_MAX_TIME:-180}" --retry-all-errors
+  --connect-timeout "${WATCH_CONNECT_TIMEOUT:-15}")
 
 REL_FILE="$(mktemp)"
 trap 'rm -f "$REL_FILE"' EXIT
 
 echo "== upstream opencode =="
-OPENCODE_TAG="$(curl -fsS "${auth[@]}" "$API/repos/anomalyco/opencode/releases/latest" | python3 -c '
+OPENCODE_TAG="$("${CURL[@]}" --max-time 45 "${auth[@]}" "$API/repos/anomalyco/opencode/releases/latest" | python3 -c '
 import json, sys
 r = json.load(sys.stdin)
 tag = r.get("tag_name", "")
@@ -22,7 +29,7 @@ print(tag)
 ')"
 echo "  latest $OPENCODE_TAG"
 
-RELEASES="$(curl -fsS "${auth[@]}" "$API/repos/$REPO/releases?per_page=100")"
+RELEASES="$("${CURL[@]}" --max-time 45 "${auth[@]}" "$API/repos/$REPO/releases?per_page=100")"
 printf '%s' "$RELEASES" > "$REL_FILE"
 
 BUILD_RUNTIME="$(python3 - "$OPENCODE_TAG" "$REL_FILE" <<'PY'
@@ -44,13 +51,39 @@ echo "  build runtime: $BUILD_RUNTIME"
 
 echo "== upstream rootfs (Node immediate + monthly Arch Linux ARM refresh) =="
 ALARM_URL="${ALARM_TARBALL_URL:-http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz}"
-HEADERS="$(curl -sIL --max-time 60 "$ALARM_URL" | tr -d '\r')"
-ALARM_LAST_MODIFIED="$(printf '%s\n' "$HEADERS" | grep -i '^last-modified:' | tail -1 | sed 's/^[^:]*: *//' || true)"
-ALARM_ETAG="$(printf '%s\n' "$HEADERS" | grep -i '^etag:' | tail -1 | sed 's/^[^:]*: *//' || true)"
-[ -n "$ALARM_LAST_MODIFIED$ALARM_ETAG" ] || { echo "Arch Linux ARM headers had no Last-Modified/ETag" >&2; exit 1; }
+# Both official redirectors can send a runner to a GeoIP mirror that is temporarily unreachable. The second entry
+# point is another roll of the routing dice; an explicit ALARM_TARBALL_URL replaces the whole list.
+ALARM_URLS=("$ALARM_URL")
+if [ -z "${ALARM_TARBALL_URL:-}" ]; then
+  ALARM_URLS+=("http://mirror.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz")
+fi
+
+ALARM_LAST_MODIFIED=""
+ALARM_ETAG=""
+ALARM_SOURCE=""
+for url in "${ALARM_URLS[@]}"; do
+  if HEADERS="$("${CURL[@]}" --head --max-time 30 "$url" | tr -d '\r')"; then
+    CANDIDATE_LAST_MODIFIED="$(printf '%s\n' "$HEADERS" | grep -i '^last-modified:' | tail -1 | sed 's/^[^:]*: *//' || true)"
+    CANDIDATE_ETAG="$(printf '%s\n' "$HEADERS" | grep -i '^etag:' | tail -1 | sed 's/^[^:]*: *//' || true)"
+    if [ -n "$CANDIDATE_LAST_MODIFIED$CANDIDATE_ETAG" ]; then
+      ALARM_LAST_MODIFIED="$CANDIDATE_LAST_MODIFIED"
+      ALARM_ETAG="$CANDIDATE_ETAG"
+      ALARM_SOURCE="$url"
+      break
+    fi
+    echo "  $url returned no Last-Modified/ETag" >&2
+  else
+    echo "  $url is unavailable" >&2
+  fi
+done
+[ -n "$ALARM_LAST_MODIFIED$ALARM_ETAG" ] || {
+  echo "Arch Linux ARM headers had no Last-Modified/ETag (tried: ${ALARM_URLS[*]})" >&2
+  exit 1
+}
+echo "  archarm source: $ALARM_SOURCE"
 
 NODE_SUMS_URL="${NODE_SUMS_URL:-https://nodejs.org/dist/latest/SHASUMS256.txt}"
-NODE_SUMS="$(curl -fsSL --max-time 60 "$NODE_SUMS_URL")"
+NODE_SUMS="$("${CURL[@]}" --max-time 45 "$NODE_SUMS_URL")"
 NODE_VERSION="$(python3 - <<PY
 import re
 text = """$NODE_SUMS"""
