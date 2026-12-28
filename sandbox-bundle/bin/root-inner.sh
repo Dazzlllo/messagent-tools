@@ -26,10 +26,11 @@
 set -eu
 
 : "${SB_ROOTFS:?root-inner needs SB_ROOTFS}"
-: "${SB_BUNDLE:?root-inner needs SB_BUNDLE}"
+: "${SB_SERVER_CODE:?root-inner needs SB_SERVER_CODE}"
+: "${SB_WORKSPACE:?root-inner needs SB_WORKSPACE}"
 
 BIN=/system/bin
-BUNDLE_MOUNT="${SB_ROOTFS}/.messagent/bundle"
+WORKSPACE_MOUNT="${SB_ROOTFS}/workspace"
 mounts=0
 cleanup_done=0
 
@@ -55,9 +56,19 @@ normalize_rootfs() {
     || echo "root-inner: could not restore the SELinux labels of ${SB_ROOTFS}" >&2
 }
 
+normalize_workspace() {
+  if [ -z "${app_uid}" ] || [ -z "${app_gid}" ]; then
+    return 0
+  fi
+  "${BIN}/chown" -hR "${app_uid}:${app_gid}" "${SB_WORKSPACE}" >/dev/null 2>&1 \
+    || echo "root-inner: could not normalize ownership of ${SB_WORKSPACE}" >&2
+  "${BIN}/restorecon" -R -D "${SB_WORKSPACE}" >/dev/null 2>&1 \
+    || echo "root-inner: could not restore the SELinux labels of ${SB_WORKSPACE}" >&2
+}
+
 unmount_all() {
   unmounted=0
-  "${BIN}/umount" "${BUNDLE_MOUNT}" 2>/dev/null || unmounted=1
+  "${BIN}/umount" "${WORKSPACE_MOUNT}" 2>/dev/null || unmounted=1
   if [ "${mounts}" = "1" ]; then
     "${BIN}/umount" "${SB_ROOTFS}/sys" 2>/dev/null || unmounted=1
     "${BIN}/umount" "${SB_ROOTFS}/dev" 2>/dev/null || unmounted=1
@@ -75,8 +86,9 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-mkdir -p "${BUNDLE_MOUNT}" "${SB_ROOTFS}/dev/shm"
+mkdir -p "${WORKSPACE_MOUNT}" "${SB_ROOTFS}/dev/shm"
 normalize_rootfs
+normalize_workspace
 
 if [ "${SB_SANDBOX_MOUNTS:-0}" = "1" ]; then
   mounts=1
@@ -86,9 +98,11 @@ if [ "${SB_SANDBOX_MOUNTS:-0}" = "1" ]; then
   "${BIN}/mount" --bind /sys "${SB_ROOTFS}/sys" 2>/dev/null || true
 fi
 
-# The bundle bind is not optional: the MCP server itself lives in app storage, outside the new root.
-if ! "${BIN}/mount" --bind "${SB_BUNDLE}" "${BUNDLE_MOUNT}"; then
-  echo "root-inner: could not bind the bundle into ${BUNDLE_MOUNT}" >&2
+# The workspace bind is the one project folder shared with the host; HOME, the runtime database and the host bundle
+# remain outside the guest. The MCP server source arrives in SB_SERVER_CODE, so the guest never reads or writes a
+# host launch file.
+if ! "${BIN}/mount" --bind "${SB_WORKSPACE}" "${WORKSPACE_MOUNT}"; then
+  echo "root-inner: could not bind the workspace into ${WORKSPACE_MOUNT}" >&2
   exit 1
 fi
 
@@ -96,17 +110,20 @@ fi
 # (`sh`, `git`, `npm`) are the distribution's.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
+export SB_SERVER_CODE
 
-# A child, not `exec`: the cleanup and the post-exit normalization belong to this process.
+# A child, not `exec`: the cleanup and the post-exit normalization belong to this process. The subshell gives the
+# guest its working directory without moving this process onto a mount that cleanup must unmount.
 code=0
-"${BIN}/chroot" "${SB_ROOTFS}" /usr/local/bin/node /.messagent/bundle/server.mjs || code=$?
+( cd "${WORKSPACE_MOUNT}" && "${BIN}/chroot" "${SB_ROOTFS}" /bin/sh -c 'exec /usr/local/bin/node --input-type=module -e "$SB_SERVER_CODE"' ) || code=$?
 
 # A recursive chown/restorecon must never walk into a still-mounted /proc, /dev or /sys. Normalize only after every
 # mount this process created is gone; if one cannot be removed, leave the tree untouched and say so.
 if unmount_all; then
   normalize_rootfs
+  normalize_workspace
 else
-  echo "root-inner: mounts remain; skipped rootfs normalization" >&2
+  echo "root-inner: mounts remain; skipped ownership normalization" >&2
 fi
 cleanup_done=1
 exit "${code}"

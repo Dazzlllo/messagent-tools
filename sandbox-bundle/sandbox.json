@@ -1,7 +1,7 @@
 {
-  "schema": 1,
+  "schema": 2,
   "id": "linux-sandbox",
-  "version": "2026.12",
+  "version": "2026.12.2",
   "sha256": "",
   "command": [
     "${LIBDIR}/libproot.so",
@@ -12,7 +12,7 @@
     "-b",
     "/dev",
     "-b",
-    "${BUNDLE}/tmp/shm:/dev/shm",
+    "${SANDBOX_TMP}/shm:/dev/shm",
     "-b",
     "/proc",
     "-b",
@@ -20,11 +20,12 @@
     "-b",
     "${TOOLCHAIN}:/opt/node",
     "-b",
-    "${BUNDLE}",
+    "${WORKSPACE}:/workspace",
     "-w",
-    "/root",
-    "/usr/local/bin/node",
-    "${BUNDLE}/server.mjs"
+    "/workspace",
+    "/bin/sh",
+    "-c",
+    "exec /usr/local/bin/node --input-type=module -e \"$SB_SERVER_CODE\""
   ],
   "rootCommand": [
     "${SU}",
@@ -39,17 +40,20 @@
     "SB_SU": "${SU}",
     "SB_ROOTFS": "${ROOTFS}",
     "SB_BUNDLE": "${BUNDLE}",
+    "SB_SERVER_CODE": "${SERVER_CODE}",
     "LD_LIBRARY_PATH": "${LIBALIAS}:${LIBDIR}",
     "PATH": "/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     "HOME": "/root",
     "LANG": "C.UTF-8",
     "TERM": "xterm-256color",
-    "PROOT_TMP_DIR": "${BUNDLE}/tmp",
+    "PROOT_TMP_DIR": "${SANDBOX_TMP}",
     "PROOT_LOADER": "${LIBDIR}/libproot-loader.so",
     "TMPDIR": "/tmp",
     "SB_TOOLCHAIN": "${TOOLCHAIN}",
     "SB_APP_UID": "${APP_UID}",
-    "SB_APP_GID": "${APP_GID}"
+    "SB_APP_GID": "${APP_GID}",
+    "SB_WORKSPACE": "${WORKSPACE}",
+    "SB_PROJECT": "/workspace"
   },
-  "notes": "Linux userland MCP server — proot with a guest uid 0 while the host stays the app uid, chroot through su when root is granted; the active toolchain (node) is bound at /opt/node and /dev/shm is app-private"
+  "notes": "Linux userland MCP server: proot with a guest uid 0 while the host stays the app uid, chroot through su when root is granted. The server source travels in SB_SERVER_CODE, the host bundle is not mounted into the guest, the active toolchain (node) is bound at /opt/node, the host project workspace is bound at /workspace, and /dev/shm comes from the separate sandbox tmp tree."
 }

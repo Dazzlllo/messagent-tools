@@ -16,7 +16,7 @@
 #
 # Why the argument wins over the manifest: the caller knows which release this is. A manifest whose version silently
 # stayed at the previous one produced an archive that the daemon refuses — "version \"2026.7\" is already installed" —
-# while the release advertised 2026.8. The two halves disagreed, and the phone believed the daemon.
+# while the published release metadata advertised 2026.8. The two halves disagreed, and the phone believed the daemon.
 set -euo pipefail
 DIR="${1:?usage: pack-sandbox.sh <bundle-dir> [version]}"
 DIR="$(cd "$DIR" && pwd)"
@@ -61,7 +61,7 @@ else
 import json, sys
 path, ident, version, digest, command = sys.argv[1:6]
 doc = {
-    "schema": 1,
+    "schema": 2,
     "id": ident,
     "version": version,
     "sha256": digest,

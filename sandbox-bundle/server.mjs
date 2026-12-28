@@ -18,6 +18,9 @@ import readline from 'node:readline';
 
 const SERVER = { name: 'linux-sandbox', version: '2026.1' };
 const PROTOCOL = '2024-11-05';
+// The server source is supplied through the environment so the host bundle need not be visible inside the guest.
+// Drop it before spawning commands: children do not need a copy and the inherited environment stays bounded.
+delete process.env.SB_SERVER_CODE;
 
 /** Output cap: an agent that runs `npm install` gets a flood; the model needs the head and the tail, not 40 MB. */
 const MAX_TEXT = 96 * 1024;
@@ -37,7 +40,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         command: { type: 'string', description: 'passed to bash -lc' },
-        cwd: { type: 'string', description: 'default /root' },
+        cwd: { type: 'string', description: 'default /workspace' },
         timeoutMs: { type: 'integer', description: 'default 120000' },
       },
       required: ['command'],
@@ -237,7 +240,7 @@ function runProcess(program, argv, options, timeoutMs, defaultLimit, maxLimit) {
 
 function runCommand({ command, cwd, timeoutMs }) {
   return runProcess('/bin/bash', ['-lc', command], {
-    cwd: cwd || '/root',
+    cwd: cwd || process.env.SB_PROJECT || '/root',
     env: { ...process.env, PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' },
   }, timeoutMs, 120000, 30 * 60 * 1000);
 }

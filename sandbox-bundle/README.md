@@ -4,10 +4,10 @@ The MCP server the agent talks to when the Linux sandbox is on. It runs **inside
 when the phone has no root, through `chroot` (via `su`) when it does.
 
 ```
-sandbox.json          manifest: two argv, the env, the payload hash (written by tools/pack-sandbox.sh)
-server.mjs            the MCP server itself: sb_run / sb_read / sb_write / sb_ls / sb_info / sb_pkg
+sandbox.json          manifest (schema 2): two argv, the env, the payload hash (written by tools/pack-sandbox.sh)
+server.mjs            the MCP server itself: sb_run / sb_read / sb_write / sb_ls / sb_pkg / sb_info
 bin/root-launch.sh    privileged entry: private mount namespace
-bin/root-inner.sh     binds /dev /proc /sys + this bundle, then chroot
+bin/root-inner.sh     binds the workspace and /dev /proc /sys, then chroots; the host bundle is not mounted
 build.sh              packs dist/linux-sandbox-<version>.tar.gz
 server.test.mjs       stdio behavior tests (not packed)
 ```
@@ -17,12 +17,12 @@ server.test.mjs       stdio behavior tests (not packed)
 | backend | argv | needs |
 |---|---|---|
 | `root` | `${SU} -c "exec /system/bin/sh ${BUNDLE}/bin/root-launch.sh"` | a granted `su` (magisk / KernelSU / APatch) |
-| `userland` | `${LIBDIR}/libproot.so -r ${ROOTFS} -0 -b /dev -b ${BUNDLE}/tmp/shm:/dev/shm -b /proc -b /sys -b ${BUNDLE} … node server.mjs` | nothing — proot ships in the app's `jniLibs` |
+| `userland` | `${LIBDIR}/libproot.so -r ${ROOTFS} -0 -b /dev -b ${SANDBOX_TMP}/shm:/dev/shm -b /proc -b /sys -b ${WORKSPACE}:/workspace -w /workspace … node --input-type=module -e "$SB_SERVER_CODE"` | nothing — proot ships in the app's `jniLibs` |
 
 The daemon picks: `rootCommand` when `-sandbox-root` found a remembered grant, otherwise `command`. proot runs with
 fake uid 0 (`-0`) and `--kill-on-exit` while the host stays the app uid, so `sb_pkg` can pass a package manager's
 root check without adding capabilities. The first `sb_pkg` install initializes pacman's missing keyring before it runs
-pacman. `/dev/shm` is an app-owned directory under the bundle and `TMPDIR` points at the guest's `/tmp`. POSIX named
+pacman. `/dev/shm` is a bind of the separate sandbox scratch tree (`${SANDBOX_TMP}/shm`) and `TMPDIR` points at the guest's `/tmp`. POSIX named
 semaphores remain unavailable through proot because glibc publishes them with `link()`, which Android's SELinux policy
 denies for an app on its own data files; Python's multiprocessing locks, queues and pools depend on them and fail in
 this backend. POSIX shared memory without named semaphores works. The privileged launcher chowns and `restorecon`s the
@@ -31,18 +31,23 @@ Measured on the development phone (3000 `statSync`, same tree): proot **1.13 s**
 
 ## Placeholders
 
-`${BUNDLE}` this directory · `${ROOTFS}` the active root filesystem · `${LIBDIR}` the app's `nativeLibraryDir` ·
+`${BUNDLE}` this directory · `${SANDBOX_TMP}` the writable proot scratch tree outside the bundle · `${ROOTFS}` the active root filesystem · `${LIBDIR}` the app's `nativeLibraryDir` ·
 `${LIBALIAS}` `<root>/sandbox/lib` (the `libtalloc.so.2` alias an APK cannot ship) · `${SU}` the trusted `su` binary ·
-`${APP_UID}` and `${APP_GID}` the app's numeric identity, used by the privileged launcher to normalize the rootfs.
-They are expanded in `command`, `rootCommand` **and** in every `env` value.
+`${APP_UID}` and `${APP_GID}` the app's numeric identity, used by the privileged launcher to normalize the rootfs. `${WORKSPACE}` the host project folder bound at `/workspace` and used as the server's default cwd.
+They are expanded in `command`, `rootCommand` **and** in every `env` value. The daemon replaces `${SERVER_CODE}` with
+the installed `server.mjs` text; that text is data in the environment, not a guest-visible file. The guest never mounts
+`${BUNDLE}`.
 
 ## Build and install
 
 ```sh
-sandbox-bundle/build.sh 2026.12                     # → sandbox-bundle/dist/linux-sandbox-2026.12.tar.gz
+sandbox-bundle/build.sh 2026.12.2                   # → sandbox-bundle/dist/linux-sandbox-2026.12.2.tar.gz
 # on the phone (or through the app's Sandbox screen → Install a bundle):
 messagentd -root <files>/opencode -sandbox-install <unpacked bundle dir>
 ```
+
+Schema 1 bundles predate the private launch layout and are refused; install the current bundle instead. The bundle
+payload and manifest are checked against the install lock before the runtime receives the server entry.
 
 The root filesystem is a **separate unit** (`messagentd -sandbox-rootfs-install-tar <archive> -sandbox-rootfs-id archarm`):
 it can be installed, switched and removed without touching this bundle, which is why the manifest only names it through
@@ -51,5 +56,6 @@ it can be installed, switched and removed without touching this bundle, which is
 ## Why the bundle is never copied into the rootfs
 
 A rootfs stays an unmodified distribution, and the bundle stays replaceable: swapping the rootfs must not require a new
-bundle version, and updating the MCP server must not touch a 470 MB tree. The privileged launcher binds this directory
-into the chroot at `/.messagent/bundle` for exactly one process tree.
+bundle version, and updating the MCP server must not touch a 470 MB tree. The host reads the installed bundle and
+passes the server source through the environment; no launcher mounts this directory into the guest. The installed
+payload and manifest are checked against the lock before the runtime is offered the server.

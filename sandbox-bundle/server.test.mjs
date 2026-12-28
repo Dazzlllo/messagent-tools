@@ -13,8 +13,8 @@ import path from 'node:path';
 
 const SERVER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'server.mjs');
 
-function startClient(t, env = process.env) {
-  const child = spawn(process.execPath, [SERVER], { stdio: ['pipe', 'pipe', 'pipe'], env });
+function startClient(t, env = process.env, argv = [SERVER]) {
+  const child = spawn(process.execPath, argv, { stdio: ['pipe', 'pipe', 'pipe'], env });
   const waiters = new Map();
   const received = [];
   let buffer = '';
@@ -71,6 +71,14 @@ test('initialize and tools/list follow the JSON-RPC handshake', async (t) => {
   const list = await client.request('tools/list', {});
   assert.deepEqual(list.result.tools.map((tool) => tool.name).sort(),
     ['sb_info', 'sb_ls', 'sb_pkg', 'sb_read', 'sb_run', 'sb_write']);
+  await client.close();
+});
+
+test('the server source runs through node --input-type=module -e', async (t) => {
+  const source = await readFile(SERVER, 'utf8');
+  const client = startClient(t, { ...process.env, SB_SERVER_CODE: source }, ['--input-type=module', '-e', source]);
+  const init = await client.request('initialize', { protocolVersion: '2024-11-05', capabilities: {} });
+  assert.equal(init.result.serverInfo.name, 'linux-sandbox');
   await client.close();
 });
 
@@ -240,13 +248,26 @@ test('stdin EOF terminates an in-flight command instead of leaving it detached',
 
 test('the bundle manifest carries the proot compatibility settings', async () => {
   const manifest = JSON.parse(await readFile(new URL('./sandbox.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.schema, 2);
   assert.ok(manifest.command.includes('-0'), 'proot must present a fake root so sb_pkg can use a package manager');
   assert.ok(manifest.command.includes('--kill-on-exit'), 'proot must kill guest daemons when its server exits');
   assert.ok(manifest.command.some((arg, index) => arg === '-b'
-    && manifest.command[index + 1] === '${BUNDLE}/tmp/shm:/dev/shm'), 'the guest must get a private /dev/shm');
+    && manifest.command[index + 1] === '${SANDBOX_TMP}/shm:/dev/shm'), 'the guest must get a private /dev/shm');
+  assert.ok(manifest.command.some((arg, index) => arg === '-b'
+    && manifest.command[index + 1] === '${WORKSPACE}:/workspace'), 'the guest must get the host project folder');
+  assert.ok(!manifest.command.some((arg) => arg.includes('${BUNDLE}')),
+    'the host bundle must not be visible in the guest');
+  assert.equal(manifest.env.SB_SERVER_CODE, '${SERVER_CODE}');
+  assert.equal(manifest.env.SB_WORKSPACE, '${WORKSPACE}');
+  assert.equal(manifest.env.SB_PROJECT, '/workspace');
+  assert.equal(manifest.env.PROOT_TMP_DIR, '${SANDBOX_TMP}');
   assert.equal(manifest.env.TMPDIR, '/tmp');
   assert.equal(manifest.env.SB_APP_UID, '${APP_UID}');
   assert.equal(manifest.env.SB_APP_GID, '${APP_GID}');
+  const server = await readFile(new URL('./server.mjs', import.meta.url), 'utf8');
+  assert.match(server, /default \/workspace/);
+  assert.match(server, /process\.env\.SB_PROJECT/);
+  assert.match(server, /delete process\.env\.SB_SERVER_CODE/);
 });
 
 test('the privileged launcher normalizes files before and after the guest', async () => {
@@ -254,5 +275,9 @@ test('the privileged launcher normalizes files before and after the guest', asyn
   assert.match(script, /chown" -hR/);
   assert.match(script, /restorecon" -R -D/);
   assert.match(script, /normalize_rootfs/);
-  assert.match(script, /normalize_rootfs\n\nif \[ "\$\{SB_SANDBOX_MOUNTS/);
+  assert.match(script, /normalize_rootfs\nnormalize_workspace\n\nif \[ "\$\{SB_SANDBOX_MOUNTS/);
+  assert.match(script, /SB_WORKSPACE/);
+  assert.match(script, /mount.*--bind.*SB_WORKSPACE/);
+  assert.doesNotMatch(script, /mount.*--bind.*SB_BUNDLE/, 'the host bundle must not be mounted into the guest');
+  assert.match(script, /chroot.*SB_SERVER_CODE/);
 });

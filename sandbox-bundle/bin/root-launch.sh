@@ -7,9 +7,10 @@
 # (`privsu`); otherwise the same bundle runs through `${LIBDIR}/libproot.so`. The script itself is reached as
 # `/system/bin/sh <path>` — an interpreter — because Android refuses to execute files under the app's data directory.
 #
-# Why a mount namespace: the inner script has to bind /dev, /proc, /sys and the bundle into the root filesystem, and on
-# modern Android those mounts would otherwise land in the *global* mount table and outlive the sandbox (the next start
-# would find `proc` already mounted, and a rootfs switch would inherit the previous one's binds).
+# Why a mount namespace: the inner script has to bind /dev, /proc, /sys and the workspace into the root filesystem, and
+# on modern Android those mounts would otherwise land in the *global* mount table and outlive the sandbox (the next
+# start would find `proc` already mounted, and a rootfs switch would inherit the previous one's binds). The host bundle
+# stays outside the guest; the MCP server source arrives in the environment.
 #
 # Absolute `/system/bin/*` paths on purpose: the sandbox's own `PATH` (set in `sandbox.json`) points at the guest's
 # directories, and looking up `unshare` through it would find nothing.
