@@ -20,7 +20,8 @@ server.test.mjs       stdio behavior tests (not packed)
 | `userland` | `${LIBDIR}/libproot.so -r ${ROOTFS} -0 -b /dev -b ${SANDBOX_TMP}/shm:/dev/shm -b /proc -b /sys -b ${WORKSPACE}:/workspace -b ${HOMES}:/home -w /workspace … node --input-type=module -e "$SB_SERVER_CODE"` | nothing — proot ships in the app's `jniLibs` |
 
 The daemon picks: `rootCommand` when `-sandbox-root` found a remembered grant, otherwise `command`. proot runs with
-fake uid 0 (`-0`) and `--kill-on-exit` while the host stays the app uid, so `sb_pkg` can pass a package manager's
+fake uid 0 (`-0`) and `--kill-on-exit` while the host stays the app uid; `--link2symlink` emulates hard links for
+package managers on app storage where Android denies `link(2)`. This lets `sb_pkg` pass a package manager's
 root check without adding capabilities. A glibc-changing `sb_pkg` transaction removes `/etc/messagent/rootfs.json` and appends a `RootFS warning:` block; the App shows it as a warning, not a failed turn. The first `sb_pkg` install initializes pacman's missing keyring and runs a full
 `pacman -Syu` transaction with the requested targets; it never performs an unsupported Arch partial upgrade. Apt
 install/upgrade transactions refresh with `apt-get update` first; `sb_pkg upgrade` runs `full-upgrade` for Debian and
@@ -50,7 +51,7 @@ guest left root-owned files.
 ## Build and install
 
 ```sh
-sandbox-bundle/build.sh 2027.6                     # → sandbox-bundle/dist/linux-sandbox-2027.6.tar.gz
+sandbox-bundle/build.sh 2027.7                     # → sandbox-bundle/dist/linux-sandbox-2027.7.tar.gz
 # on the phone (or through the app's Sandbox screen → Install a bundle):
 messagentd -root <files>/opencode -sandbox-install <unpacked bundle dir>
 ```

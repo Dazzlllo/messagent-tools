@@ -427,6 +427,7 @@ test('the bundle manifest carries the proot compatibility settings', async () =>
   assert.equal(manifest.schema, 2);
   assert.ok(manifest.command.includes('-0'), 'proot must present a fake root so sb_pkg can use a package manager');
   assert.ok(manifest.command.includes('--kill-on-exit'), 'proot must kill guest daemons when its server exits');
+  assert.ok(manifest.command.includes('--link2symlink'), 'proot must emulate hard links on app storage');
   assert.ok(manifest.command.some((arg, index) => arg === '-b'
     && manifest.command[index + 1] === '${SANDBOX_TMP}/shm:/dev/shm'), 'the guest must get a private /dev/shm');
   assert.ok(manifest.command.some((arg, index) => arg === '-b'
