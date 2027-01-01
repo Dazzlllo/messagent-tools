@@ -96,9 +96,11 @@ jobs:
           grep -qx './etc/apt/sources.list' <<<"$TOC"
           grep -qx './etc/messagent/rootfs.json' <<<"$TOC"
           grep -qx './etc/dpkg/dpkg.cfg.d/99messagent' <<<"$TOC"
-          grep -q '^ID=debian$' < <(tar -xOf "$ART" ./usr/lib/os-release)
-          grep -q '^Package: libc6$' < <(tar -xOf "$ART" ./var/lib/dpkg/status)
-          tar -tzf "$ART" | grep -q '^./usr/share/doc/[^/]*/copyright$'
+          OS_RELEASE="$(tar -xOf "$ART" ./usr/lib/os-release)"
+          grep -q '^ID=debian$' <<<"$OS_RELEASE"
+          STATUS="$(tar -xOf "$ART" ./var/lib/dpkg/status)"
+          grep -q '^Package: libc6$' <<<"$STATUS"
+          grep -Eq '^\./usr/share/doc/[^/]*/copyright$' <<<"$TOC"
           if grep -Eq '^\./usr/bin/qemu-|^\./debootstrap/|^\./usr/lib/modules/' <<<"$TOC"; then
             echo "build-only or kernel files remain in the rootfs" >&2
             exit 1
