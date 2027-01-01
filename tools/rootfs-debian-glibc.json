@@ -1,0 +1,6 @@
+{
+  "suite": "trixie",
+  "glibcUpstream": "2.41",
+  "minKernel": "4.4",
+  "testedKernel": "4.19"
+}

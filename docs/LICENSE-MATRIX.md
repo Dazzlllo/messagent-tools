@@ -22,6 +22,9 @@ their own licences. They are not relicensed by this project.
 | `rootfs-archarm-*.tar.gz` | Arch Linux ARM packages | per package | <https://archlinuxarm.org> and the Arch Linux package sources |
 | `rootfs-archarm-*.tar.gz` | Node.js | MIT plus the third-party licences in Node's `LICENSE` | <https://github.com/nodejs/node> |
 | `rootfs-archarm-*.tar.gz` | Messagent mount-id shim | AGPL-3.0-only | `tools/messagent-mntid.c` in this repository |
+| `rootfs-debian-*.tar.gz` | Debian packages | per package | <https://www.debian.org> and the Debian package sources |
+| `rootfs-debian-*.tar.gz` | Node.js | MIT plus the third-party licences in Node's `LICENSE` | <https://github.com/nodejs/node> |
+| `rootfs-debian-*.tar.gz` | Messagent mount-id shim | AGPL-3.0-only | `tools/messagent-mntid.c` in this repository |
 | `linux-sandbox-*.tar.gz` | project code | AGPL-3.0-only | this repository |
 
 Build tools, shell dependencies, Rust, the Android NDK and GitHub Actions are not published in the
@@ -29,11 +32,12 @@ artifacts.
 
 ## Root filesystem
 
-The rootfs is an aggregate of Arch Linux ARM packages with the official Node.js linux-arm64 release,
-the project's mount-id shim (`tools/messagent-mntid.c`) and build-time configuration changes. It is
-not a single licensed work. The build removes documentation, locales and the boot-only packages
-(`linux-aarch64`, `linux-firmware*`, `mkinitcpio`), but keeps `/usr/share/licenses`; package metadata
-remains in the pacman database. Node's upstream `LICENSE` is kept at `/opt/node-runtime/LICENSE`.
+The rootfs is an aggregate of Arch Linux ARM or Debian packages with the official Node.js linux-arm64
+release, the project's mount-id shim (`tools/messagent-mntid.c`) and build-time configuration changes.
+It is not a single licensed work. The builds remove documentation, locales and boot/kernel files. The
+Arch image keeps `/usr/share/licenses` and its pacman database; the Debian image keeps each package's
+`/usr/share/doc/*/copyright` and its dpkg database. Node's upstream `LICENSE` is kept at
+`/opt/node-runtime/LICENSE`.
 
 The rootfs and the runtime are installed separately from the phone app. Their upstream licences
 continue to apply to the parts they contain.
@@ -47,6 +51,7 @@ continue to apply to the parts they contain.
 | ripgrep | `third-party/ripgrep/UNLICENSE`, `third-party/ripgrep/LICENSE-MIT` |
 | Node.js | `third-party/node/LICENSE` |
 | Arch Linux ARM packages | licence files inside the rootfs and the upstream package sources |
+| Debian packages | `/usr/share/doc/*/copyright` inside the rootfs and the upstream package sources |
 
 `third-party/README.md` explains how those copies are maintained.
 

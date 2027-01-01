@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: rootfs-debian
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: rootfs version (e.g. 2027.01.02.1200-abcd1234)
+        required: true
+      suite:
+        description: Debian codename (e.g. trixie)
+        required: true
+        default: trixie
+      node_version:
+        description: Node version (without v); empty uses nodejs.org latest
+        required: false
+        default: ''
+      upstream_fingerprint:
+        description: upstream fingerprint recorded in the release notes
+        required: false
+        default: ''
+      publish:
+        description: publish the rootfs archive as a GitHub release asset
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      suite:
+        required: true
+        type: string
+      node_version:
+        required: false
+        type: string
+        default: ''
+      upstream_fingerprint:
+        required: false
+        type: string
+        default: ''
+      publish:
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check licence evidence
+        run: node tools/licence-guard.mjs
+
+      - name: Install rootfs build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debootstrap qemu-user-static binfmt-support gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Enable the qemu aarch64 handler
+        run: |
+          sudo update-binfmts --enable qemu-aarch64 || true
+          test -e /proc/sys/fs/binfmt_misc/qemu-aarch64
+
+      - name: Build the rootfs
+        env:
+          VERSION: ${{ inputs.version }}
+          SUITE: ${{ inputs.suite }}
+          NODE_VERSION: ${{ inputs.node_version }}
+        run: |
+          set -euo pipefail
+          args=(--version "$VERSION" --suite "$SUITE" --out "$RUNNER_TEMP/rootfs")
+          if [ -n "$NODE_VERSION" ]; then args+=(--node-version "$NODE_VERSION"); fi
+          bash tools/build-rootfs-debian.sh "${args[@]}"
+
+      - name: Judge the artifact
+        id: judge
+        run: |
+          set -euo pipefail
+          ART="$RUNNER_TEMP/rootfs/rootfs-debian-${{ inputs.version }}.tar.gz"
+          test -f "$ART"
+          TOC="$(tar -tzf "$ART")"
+          grep -qx './etc/os-release' <<<"$TOC"
+          grep -qx './usr/local/bin/node' <<<"$TOC"
+          grep -qx './opt/node-runtime/bin/node' <<<"$TOC"
+          grep -qx './usr/lib/libmessagent-mntid.so' <<<"$TOC"
+          test "$(tar -xOf "$ART" ./etc/ld.so.preload)" = '/usr/lib/libmessagent-mntid.so'
+          grep -qx './var/lib/dpkg/status' <<<"$TOC"
+          grep -qx './usr/bin/apt-get' <<<"$TOC"
+          grep -qx './etc/apt/sources.list' <<<"$TOC"
+          grep -qx './etc/messagent/rootfs.json' <<<"$TOC"
+          grep -qx './etc/dpkg/dpkg.cfg.d/99messagent' <<<"$TOC"
+          grep -q '^ID=debian$' < <(tar -xOf "$ART" ./etc/os-release)
+          grep -q '^Package: libc6$' < <(tar -xOf "$ART" ./var/lib/dpkg/status)
+          tar -tzf "$ART" | grep -q '^./usr/share/doc/[^/]*/copyright$'
+          if grep -Eq '^\./usr/bin/qemu-|^\./debootstrap/|^\./usr/lib/modules/' <<<"$TOC"; then
+            echo "build-only or kernel files remain in the rootfs" >&2
+            exit 1
+          fi
+          META="$(tar -xOf "$ART" ./etc/messagent/rootfs.json)"
+          python3 - "$META" <<'PY'
+          import json, sys
+          meta = json.loads(sys.argv[1])
+          assert meta["distro"] == "debian", meta
+          assert meta["packageManager"] == "apt", meta
+          assert meta["glibcVersion"], meta
+          assert meta["minKernel"], meta
+          assert meta["suite"], meta
+          print("glibc=" + meta["glibcVersion"])
+          print("suite=" + meta["suite"])
+          PY
+          sha256sum "$ART"
+          echo "artifact=$ART" >> "$GITHUB_OUTPUT"
+          python3 -c 'import json,sys; print("glibc=" + json.load(sys.stdin)["glibcVersion"])' \
+            <<<"$META" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rootfs-debian-${{ inputs.version }}
+          path: ${{ runner.temp }}/rootfs/rootfs-debian-${{ inputs.version }}.tar.gz
+          retention-days: 14
+
+      - name: Publish rootfs release asset
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          NODE_VERSION: ${{ inputs.node_version }}
+          FINGERPRINT: ${{ inputs.upstream_fingerprint }}
+          SUITE: ${{ inputs.suite }}
+          ARTIFACT: ${{ steps.judge.outputs.artifact }}
+          GLIBC: ${{ steps.judge.outputs.glibc }}
+        run: |
+          set -euo pipefail
+          TAG="rootfs-debian-${VERSION}"
+          BODY="Automated Debian ${SUITE} aarch64 rootfs build."
+          BODY="${BODY}"$'\n'"Node: v${NODE_VERSION:-latest}"
+          BODY="${BODY}"$'\n'"upstream-fingerprint: ${FINGERPRINT}"
+          BODY="${BODY}"$'\n'"glibc: ${GLIBC}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "rootfs debian ${VERSION}" --notes "$BODY"
+          gh release upload "$TAG" "$ARTIFACT" --clobber
+
+      - name: Keep only the newest Debian rootfs release
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash tools/prune-releases.sh '^rootfs-debian-[0-9]' 1
