@@ -270,7 +270,7 @@ async function ensureSessionHome(home) {
 
 function runCommand({ command, cwd, timeoutMs }, home) {
   return runProcess('/bin/bash', ['-lc', command], {
-    cwd: cwd || process.env.SB_PROJECT || '/root',
+    cwd: cwd || process.env.SB_PROJECT || '/tmp',
     env: { ...sessionEnv(home), PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' },
   }, timeoutMs, 120000, 30 * 60 * 1000);
 }

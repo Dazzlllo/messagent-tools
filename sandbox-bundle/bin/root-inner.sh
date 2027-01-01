@@ -158,7 +158,7 @@ fi
 # The guest's own PATH, not Android's: inside the rootfs `/system/bin` does not exist, and the tools the agent runs
 # (`sh`, `git`, `npm`) are the distribution's.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-export HOME=/root
+export HOME=/tmp
 export SB_SERVER_CODE
 
 # A child, not `exec`: the cleanup and the post-exit normalization belong to this process. The subshell gives the
@@ -170,7 +170,7 @@ code=0
 # pacman-key gpg-agent behind, so stop the one rooted at pacman's keyring before tearing down /proc and /dev.
 # Other agents (for example a user's ~/.gnupg) are not touched.
 if [ -x "${SB_ROOTFS}/usr/bin/gpgconf" ]; then
-  "${BIN}/chroot" "${SB_ROOTFS}" /usr/bin/env -i     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin     HOME=/root LANG=C.UTF-8 TERM=dumb     /usr/bin/gpgconf --homedir /etc/pacman.d/gnupg --kill gpg-agent >/dev/null 2>&1 || true
+  "${BIN}/chroot" "${SB_ROOTFS}" /usr/bin/env -i     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin     HOME=/tmp LANG=C.UTF-8 TERM=dumb     /usr/bin/gpgconf --homedir /etc/pacman.d/gnupg --kill gpg-agent >/dev/null 2>&1 || true
 fi
 
 # A recursive chown/restorecon must never walk into a still-mounted /proc, /dev or /sys. Normalize only after every

@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "id": "linux-sandbox",
-  "version": "2027.2",
+  "version": "2027.3",
   "sha256": "",
   "command": [
     "${LIBDIR}/libproot.so",
@@ -45,7 +45,7 @@
     "SB_SERVER_CODE": "${SERVER_CODE}",
     "LD_LIBRARY_PATH": "${LIBALIAS}:${LIBDIR}",
     "PATH": "/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-    "HOME": "/root",
+    "HOME": "/tmp",
     "LANG": "C.UTF-8",
     "TERM": "xterm-256color",
     "PROOT_TMP_DIR": "${SANDBOX_TMP}",

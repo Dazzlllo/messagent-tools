@@ -331,12 +331,14 @@ test('the bundle manifest carries the proot compatibility settings', async () =>
   assert.equal(manifest.env.SB_SANDBOX_MOUNTS, '1');
   assert.equal(manifest.env.SB_SANDBOX_TMP, '${SANDBOX_TMP}');
   assert.equal(manifest.env.PROOT_TMP_DIR, '${SANDBOX_TMP}');
+  assert.equal(manifest.env.HOME, '/tmp');
   assert.equal(manifest.env.TMPDIR, '/tmp');
   assert.equal(manifest.env.SB_APP_UID, '${APP_UID}');
   assert.equal(manifest.env.SB_APP_GID, '${APP_GID}');
   const server = await readFile(new URL('./server.mjs', import.meta.url), 'utf8');
   assert.match(server, /default \/workspace/);
   assert.match(server, /process\.env\.SB_PROJECT/);
+  assert.doesNotMatch(server, /process\.env\.SB_PROJECT \|\| '\/root'/);
   assert.match(server, /delete process\.env\.SB_SERVER_CODE/);
 });
 
@@ -353,6 +355,8 @@ test('the privileged launcher normalizes files before and after the guest', asyn
   assert.match(script, /normalize_rootfs/);
   assert.match(script, /normalize_rootfs\nnormalize_workspace\n\nif \[ "\$\{SB_SANDBOX_MOUNTS/);
   assert.match(script, /SB_WORKSPACE/);
+  assert.match(script, /export HOME=\/tmp/);
+  assert.doesNotMatch(script, /HOME=\/root/);
   assert.match(script, /mount.*--bind.*SB_WORKSPACE/);
   assert.match(script, /mount.*--bind.*SB_HOMES/);
   assert.match(script, /mount.*--bind.*SB_SANDBOX_TMP.*SHM_MOUNT/);

@@ -37,7 +37,7 @@ Measured on the development phone (3000 `statSync`, same tree): proot **1.13 s**
 
 `${BUNDLE}` this directory · `${SANDBOX_TMP}` the writable proot scratch tree outside the bundle · `${ROOTFS}` the active root filesystem · `${LIBDIR}` the app's `nativeLibraryDir` ·
 `${LIBALIAS}` `<root>/sandbox/lib` (the `libtalloc.so.2` alias an APK cannot ship) · `${SU}` the trusted `su` binary ·
-`${APP_UID}` and `${APP_GID}` the app's numeric identity, used by the privileged launcher to normalize the rootfs. `${WORKSPACE}` the host project folder bound at `/workspace` and used as the server's default cwd. `${HOMES}` the app-private homes store bound at `/home`; the server gives each conversation its own directory there.
+`${APP_UID}` and `${APP_GID}` the app's numeric identity, used by the privileged launcher to normalize the rootfs. `${WORKSPACE}` the host project folder bound at `/workspace` and used as the server's default cwd. `${HOMES}` the app-private homes store bound at `/home`; the server gives each conversation its own directory there. The MCP server process itself uses `/tmp` as HOME; `sb_run` and `sb_pkg` always replace it with the conversation's HOME.
 They are expanded in `command`, `rootCommand` **and** in every `env` value. The daemon replaces `${SERVER_CODE}` with
 the installed `server.mjs` text; that text is data in the environment, not a guest-visible file. The guest never mounts
 `${BUNDLE}`. The homes store is outside the rootfs and is kept across rootfs replacement or removal; the daemon deletes
@@ -47,7 +47,7 @@ guest left root-owned files.
 ## Build and install
 
 ```sh
-sandbox-bundle/build.sh 2027.2                     # → sandbox-bundle/dist/linux-sandbox-2027.2.tar.gz
+sandbox-bundle/build.sh 2027.3                     # → sandbox-bundle/dist/linux-sandbox-2027.3.tar.gz
 # on the phone (or through the app's Sandbox screen → Install a bundle):
 messagentd -root <files>/opencode -sandbox-install <unpacked bundle dir>
 ```
