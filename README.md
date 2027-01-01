@@ -55,10 +55,12 @@ several builds made on the same day, which the app's version comparison relies o
 reports as a newer rootfs instead of tying with the installed build.
 
 The rootfs keeps upstream's mirrorlist and HoldPkg untouched. For pure-proot use it disables pacman's sandbox and
-CheckSpace checks, pins `glibc linux-aarch64 linux-api-headers systemd systemd-libs systemd-resolvconf
-systemd-sysvcompat linux-firmware*` via `IgnorePkg`, and prevents updates from re-extracting trimmed
-docs/locales/firmware/kernel files via `NoExtract`. Headers and shared libraries are kept so development tooling
-remains usable; `/usr/lib/systemd` is retained because its shared library is needed by the package manager's
+CheckSpace checks, pins `linux-aarch64 linux-api-headers linux-firmware* mkinitcpio` via `IgnorePkg`, and prevents
+updates from re-extracting trimmed docs/locales/firmware/kernel files via `NoExtract`. glibc and the systemd family are
+intentionally not pinned: the rootfs is expected to follow their updates. The mkinitcpio ALPM hooks are removed and the
+package is pinned because the container never boots its kernel; otherwise a systemd or initcpio-data update would try
+to build an initramfs with the trimmed `/boot` and modules. Headers and shared libraries are kept so development
+tooling remains usable; `/usr/lib/systemd` is retained because its shared library is needed by the package manager's
 systemd-sysusers and systemd-tmpfiles hooks. Node is placed at `/opt/node-runtime` with `/usr/local/bin` links, and
 `/etc/resolv.conf` is static because proot has no systemd-resolved.
 

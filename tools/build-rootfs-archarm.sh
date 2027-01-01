@@ -114,13 +114,18 @@ NODE_DIR="$(find "$WORK/node" -maxdepth 1 -mindepth 1 -type d -name 'node-v*-lin
 [ -n "$NODE_DIR" ] || { echo "Node archive has no node-v*-linux-arm64 directory" >&2; exit 1; }
 
 # Trim only things a container does not use at runtime. Keep /usr/include and all shared libraries so the
-# base can still install development tooling and survive rolling updates; glibc/linux/systemd are pinned below.
+# base can still install development tooling and survive rolling updates. The Linux kernel/firmware remain pinned
+# below because the container never boots them; glibc and systemd follow current updates.
 rm -rf \
   "$ROOTFS/boot" "$ROOTFS/usr/lib/modules" "$ROOTFS/usr/lib/firmware" \
   "$ROOTFS/usr/share/doc" "$ROOTFS/usr/share/man" "$ROOTFS/usr/share/info" \
   "$ROOTFS/usr/share/locale" "$ROOTFS/usr/share/i18n" "$ROOTFS/usr/share/vim" \
   "$ROOTFS/usr/share/gir-1.0" "$ROOTFS/usr/lib/udev" \
   "$ROOTFS/usr/lib/security" "$ROOTFS/usr/lib/xtables" "$ROOTFS/usr/share/hwdata"
+# The container never boots its installed kernel. Remove mkinitcpio's ALPM hooks so an unrelated update (systemd,
+# initcpio data, cryptsetup) cannot trigger an initramfs build with the trimmed /boot and modules. The mkinitcpio
+# package is also pinned below so a package upgrade cannot restore these hooks.
+rm -f "$ROOTFS"/usr/share/libalpm/hooks/*mkinitcpio*
 rm -rf "$ROOTFS/var/cache/pacman/pkg"/* 2>/dev/null || true
 find "$ROOTFS/usr/lib" -name '*.a' -delete 2>/dev/null || true
 
@@ -145,7 +150,7 @@ MNTID_SO="$ROOTFS/usr/lib/libmessagent-mntid.so"
 "$MNTID_CC" -shared -fPIC -O2 -Wall -Wextra -Werror -o "$MNTID_SO" "$MNTID_SRC"
 printf '/usr/lib/libmessagent-mntid.so\n' > "$ROOTFS/etc/ld.so.preload"
 
-# Roll through the container safely: keep glibc/kernel/systemd ABI pinned and stop updates from re-extracting trimmed
+# Roll through the container safely: keep the kernel/firmware pinned and stop updates from re-extracting trimmed
 # docs/locales/firmware/kernel files. DisableSandbox and CheckSpace are proot compatibility settings (pacman has no
 # Landlock and cannot resolve cachedir mount points under proot's /proc). HoldPkg already defaults to "pacman glibc"
 # upstream and is left untouched; mirrorlist is also left as the distribution ships it.
@@ -157,7 +162,7 @@ drop = ("IgnorePkg", "NoExtract", "DisableSandbox", "CheckSpace", "#CheckSpace")
 insert = [
     "DisableSandbox",
     "#CheckSpace   # proot cannot resolve cachedir mount points from /proc",
-    "IgnorePkg = glibc linux-aarch64 linux-api-headers systemd systemd-libs systemd-resolvconf systemd-sysvcompat linux-firmware*",
+    "IgnorePkg = linux-aarch64 linux-api-headers linux-firmware* mkinitcpio",
     "NoExtract = usr/share/man/* usr/share/doc/* usr/share/locale/* usr/share/info/* usr/share/i18n/* usr/lib/firmware/* usr/lib/modules/* boot/*",
 ]
 out = []
