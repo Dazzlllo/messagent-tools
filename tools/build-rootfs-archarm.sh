@@ -4,7 +4,8 @@
 # at /opt/node-runtime and exposed at /usr/local/bin/{node,npm,npx}. No root or chroot is needed: the host pacman
 # updates the target's package database, with user/mount namespaces hiding the host's ALPM hooks.
 # A glibc aarch64 cross compiler is required for the guest statx mount-id shim; set MNTID_CC when it is not
-# on PATH (the CI installs gcc-aarch64-linux-gnu). A host pacman (the CI installs pacman-package-manager) and
+# on PATH (the CI installs gcc-aarch64-linux-gnu and libc6-dev-arm64-cross). A host pacman (the CI installs
+# pacman-package-manager) and
 # HOST_CC (default cc, x86_64 hosts only) are needed to remove boot-only packages from the image before packing.
 #
 #   usage: tools/build-rootfs-archarm.sh --version <ver> [--node-version <ver>] [--out DIR] [--work DIR]

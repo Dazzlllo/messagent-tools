@@ -68,7 +68,7 @@ with `/usr/local/bin` links, and `/etc/resolv.conf` is static because proot has 
 The rootfs also ships `/usr/lib/libmessagent-mntid.so` in `/etc/ld.so.preload`. Android kernels before 5.8 (and
 proot's missing name_to_handle_at) leave systemd 256+'s statx-based path chasing without a mount id; the shim fills
 that field from the device number. It is a no-op on newer kernels. The build needs an aarch64 glibc cross compiler
-(`MNTID_CC`, default `aarch64-linux-gnu-gcc`); the GitHub workflow installs `gcc-aarch64-linux-gnu`.
+(`MNTID_CC`, default `aarch64-linux-gnu-gcc`); the GitHub workflow installs `gcc-aarch64-linux-gnu` and `libc6-dev-arm64-cross`.
 
 `upstream-watchdog` can be run manually with `workflow_dispatch`. Rootfs rebuilds have two triggers:
 
@@ -85,7 +85,7 @@ The runtime build needs `git`, `python3`, `tar`, `sha256sum`, and the pinned `bu
 workflow installs it). The bundle build and its MCP server tests need `node`. The rootfs build needs
 `gpg`: it pins the Arch Linux ARM signing fingerprint and verifies both the upstream tarball signature
 and Node's published SHA-256 before unpacking either. It also needs an aarch64 glibc cross compiler for the
-mount-id shim (`MNTID_CC`; the workflow installs `gcc-aarch64-linux-gnu`), a host `pacman` (the workflow
+mount-id shim (`MNTID_CC`; the workflow installs `gcc-aarch64-linux-gnu` and its `libc6-dev-arm64-cross` headers), a host `pacman` (the workflow
 installs `pacman-package-manager`) to edit the image's package database, and root or unprivileged user/mount
 namespaces (`unshare`) so the host hooks stay out of the target transaction. On x86_64 hosts `HOST_CC`
 (default `cc`) builds the tiny no-op ldconfig used only during that transaction.

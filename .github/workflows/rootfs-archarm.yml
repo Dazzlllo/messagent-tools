@@ -53,7 +53,7 @@ jobs:
       - name: Install rootfs build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu pacman-package-manager
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross pacman-package-manager
 
       - name: Allow unprivileged user namespaces for host pacman
         run: |
