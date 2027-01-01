@@ -23,7 +23,7 @@ webhook starts a build.
 |---|---|---|
 | `runtime-android` | `opencode_tag` (default `v2.5.1`), `bun_version` (default `1.4.5`), `ripgrep_version` (default `15.1.0`), `publish` | builds the bionic runtime, compiles the pinned ripgrep as `bin/rg`, verifies the Android ELF interpreter, and packs `runtime-<ver>.tar.gz`; `publish=true` uploads it to the release `runtime-v<ver>` |
 | `sandbox-bundle` | `version` (default `2026.12`), `publish` | packs `linux-sandbox-<ver>.tar.gz` from `sandbox-bundle/`; `publish=true` uploads it to the release `sandbox-<ver>` |
-| `rootfs-archarm` | `version`, `node_version`, `upstream_fingerprint`, `publish` | downloads Arch Linux ARM aarch64 latest + official Node linux-arm64, prunes docs/firmware, installs the guest statx mount-id shim, packs `rootfs-archarm-<ver>.tar.gz`; `publish=true` uploads it to the release `rootfs-archarm-<ver>` |
+| `rootfs-archarm` | `version`, `node_version`, `upstream_fingerprint`, `publish` | downloads Arch Linux ARM aarch64 latest + official Node linux-arm64, removes boot-only packages (`linux-aarch64`, firmware, mkinitcpio) from the package database, prunes docs/firmware, installs the guest statx mount-id shim, packs `rootfs-archarm-<ver>.tar.gz`; `publish=true` uploads it to the release `rootfs-archarm-<ver>` |
 | `upstream-watchdog` | scheduled hourly at minute 23 UTC | checks opencode's latest release (builds runtime if its release asset is absent), Node latest (rootfs rebuilds on the next hourly check when the Node version changes) and Arch Linux ARM latest (rootfs rebuilds after a full month only when the upstream fingerprint changes), then calls the relevant reusable build workflow |
 
 When `publish` is false the archive is available as a GitHub Actions artifact for 14 days.
@@ -54,15 +54,16 @@ Release versions carry the UTC build date and time (`YYYY.MM.DD.HHMM-<fingerprin
 several builds made on the same day, which the app's version comparison relies on; a same-day Node rebuild therefore
 reports as a newer rootfs instead of tying with the installed build.
 
-The rootfs keeps upstream's mirrorlist and HoldPkg untouched. For pure-proot use it disables pacman's sandbox and
-CheckSpace checks, pins `linux-aarch64 linux-api-headers linux-firmware* mkinitcpio` via `IgnorePkg`, and prevents
-updates from re-extracting trimmed docs/locales/firmware/kernel files via `NoExtract`. glibc and the systemd family are
-intentionally not pinned: the rootfs is expected to follow their updates. The mkinitcpio ALPM hooks are removed and the
-package is pinned because the container never boots its kernel; otherwise a systemd or initcpio-data update would try
-to build an initramfs with the trimmed `/boot` and modules. Headers and shared libraries are kept so development
-tooling remains usable; `/usr/lib/systemd` is retained because its shared library is needed by the package manager's
-systemd-sysusers and systemd-tmpfiles hooks. Node is placed at `/opt/node-runtime` with `/usr/local/bin` links, and
-`/etc/resolv.conf` is static because proot has no systemd-resolved.
+The rootfs keeps upstream's mirrorlist and HoldPkg untouched. It has no `IgnorePkg` holds: the container never boots
+a kernel, so the build removes `linux-aarch64`, every `linux-firmware*` package, `mkinitcpio` and
+`mkinitcpio-busybox` from the pacman database before packing. That avoids turning later Arch upgrades into an
+unsupported partial upgrade (glibc is the usual casualty). The whole rootfs tree is the base-update unit: updating the
+base means replacing the rootfs, not holding individual packages. For pure-proot use the build also disables pacman's
+sandbox and CheckSpace checks and prevents updates from re-extracting trimmed docs/locales/kernel files via
+`NoExtract`. glibc and the systemd family are intentionally not pinned and can follow full updates. Headers and shared
+libraries are kept so development tooling remains usable; `/usr/lib/systemd` is retained because its shared library is
+needed by the package manager's systemd-sysusers and systemd-tmpfiles hooks. Node is placed at `/opt/node-runtime`
+with `/usr/local/bin` links, and `/etc/resolv.conf` is static because proot has no systemd-resolved.
 
 The rootfs also ships `/usr/lib/libmessagent-mntid.so` in `/etc/ld.so.preload`. Android kernels before 5.8 (and
 proot's missing name_to_handle_at) leave systemd 256+'s statx-based path chasing without a mount id; the shim fills
@@ -84,7 +85,10 @@ The runtime build needs `git`, `python3`, `tar`, `sha256sum`, and the pinned `bu
 workflow installs it). The bundle build and its MCP server tests need `node`. The rootfs build needs
 `gpg`: it pins the Arch Linux ARM signing fingerprint and verifies both the upstream tarball signature
 and Node's published SHA-256 before unpacking either. It also needs an aarch64 glibc cross compiler for the
-mount-id shim (`MNTID_CC`; the workflow installs `gcc-aarch64-linux-gnu`).
+mount-id shim (`MNTID_CC`; the workflow installs `gcc-aarch64-linux-gnu`), a host `pacman` (the workflow
+installs `pacman-package-manager`) to edit the image's package database, and root or unprivileged user/mount
+namespaces (`unshare`) so the host hooks stay out of the target transaction. On x86_64 hosts `HOST_CC`
+(default `cc`) builds the tiny no-op ldconfig used only during that transaction.
 
 The watchdog retries transient transport failures. Its Arch Linux ARM metadata check tries both official
 redirectors before failing, so one unreachable GeoIP mirror does not discard an hourly run.

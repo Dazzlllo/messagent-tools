@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Build an Arch Linux ARM aarch64 rootfs with the current Node official Linux/arm64 build embedded
-# at /opt/node-runtime and exposed at /usr/local/bin/{node,npm,npx}. No root/chroot/pacman is needed.
+# at /opt/node-runtime and exposed at /usr/local/bin/{node,npm,npx}. No root or chroot is needed: the host pacman
+# updates the target's package database, with user/mount namespaces hiding the host's ALPM hooks.
 # A glibc aarch64 cross compiler is required for the guest statx mount-id shim; set MNTID_CC when it is not
-# on PATH (the CI installs gcc-aarch64-linux-gnu).
+# on PATH (the CI installs gcc-aarch64-linux-gnu). A host pacman (the CI installs pacman-package-manager) and
+# HOST_CC (default cc, x86_64 hosts only) are needed to remove boot-only packages from the image before packing.
 #
 #   usage: tools/build-rootfs-archarm.sh --version <ver> [--node-version <ver>] [--out DIR] [--work DIR]
 set -euo pipefail
@@ -34,6 +36,46 @@ command -v "$MNTID_CC" >/dev/null 2>&1 || {
   echo "rootfs: aarch64 glibc cross compiler not found: $MNTID_CC" >&2
   echo "rootfs: install gcc-aarch64-linux-gnu or set MNTID_CC" >&2
   exit 2
+}
+PACMAN="${PACMAN:-pacman}"
+command -v "$PACMAN" >/dev/null 2>&1 || {
+  echo "rootfs: host pacman not found: $PACMAN" >&2
+  echo "rootfs: install pacman-package-manager or set PACMAN" >&2
+  exit 2
+}
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+  x86_64|aarch64) ;;
+  *) echo "rootfs: unsupported host architecture: $HOST_ARCH" >&2; exit 2 ;;
+esac
+# libalpm refuses to run as an unprivileged user even with --root. Enter a user namespace (or stay in the
+# current root) and remove the host's ALPM hook directories from the mount namespace. The host pacman is
+# used only as an offline editor of the target's local database; package scriptlets are disabled and the
+# target's hooks are moved aside for the transaction. Without this, a host mkinitcpio hook would try to
+# execute the target's aarch64 tools on the x86 build host.
+run_pacman() {
+  local -a ns
+  if [ "$(id -u)" -eq 0 ]; then
+    ns=(unshare -m)
+  else
+    unshare -Ur true 2>/dev/null || {
+      echo "rootfs: host pacman needs root or unprivileged user namespaces" >&2
+      exit 2
+    }
+    ns=(unshare -Ur -m)
+  fi
+  "${ns[@]}" bash -c '
+    set -eu
+    empty=$1
+    shift
+    if [ -d /usr/share/libalpm/hooks ]; then
+      mount --bind "$empty" /usr/share/libalpm/hooks
+    fi
+    if [ -d /etc/pacman.d/hooks ]; then
+      mount --bind "$empty" /etc/pacman.d/hooks
+    fi
+    exec "$@"
+  ' bash "$EMPTY_HOOKS" "$PACMAN" "$@"
 }
 
 mkdir -p "$WORK" "$OUT"
@@ -113,18 +155,122 @@ tar xzf "$NODE_TGZ" -C "$WORK/node"
 NODE_DIR="$(find "$WORK/node" -maxdepth 1 -mindepth 1 -type d -name 'node-v*-linux-arm64' | head -1)"
 [ -n "$NODE_DIR" ] || { echo "Node archive has no node-v*-linux-arm64 directory" >&2; exit 1; }
 
+# The container never boots a kernel. Remove the boot-only packages from pacman's database instead of
+# pinning them with IgnorePkg: keeping a partial set pinned makes every later pacman -Syu an unsupported
+# partial upgrade and is what breaks once a repository package needs a newer glibc. After this step every
+# remaining package can move together; whole-rootfs replacement remains the base-update unit.
+#
+# The host pacman operates on <rootfs>/var/lib/pacman, not on a running guest. libalpm insists on euid 0
+# and runs <rootfs>/usr/bin/ldconfig under a chroot; neither the x86 build host nor an unprivileged CI
+# user can execute the aarch64 loader. A private mount namespace hides the host's hooks, and when the
+# host architecture differs a tiny host-architecture no-op ldconfig is swapped in for the transaction
+# only. Package scriptlets are disabled and the target's hooks are moved aside, so no guest binary runs.
+EMPTY_HOOKS="$WORK/pacman-empty-hooks"
+REMOVE_CFG="$WORK/pacman-remove.conf"
+HOOKS_SAVED="$WORK/rootfs-hooks-saved"
+LDCONFIG_SAVED="$WORK/rootfs-ldconfig-saved"
+LDCONFIG_STUB="$WORK/ldconfig-stub"
+PACMAN_ARGS=(--config "$REMOVE_CFG" --root "$ROOTFS" --dbpath "$ROOTFS/var/lib/pacman")
+mkdir -p "$EMPTY_HOOKS"
+printf '[options]\nArchitecture = aarch64\nSigLevel = Never\n' > "$REMOVE_CFG"
+
+BOOT_PKGS_PATTERN='^linux-aarch64$|^linux-firmware($|-)|^mkinitcpio($|-)'
+mapfile -t BOOT_PKGS < <("$PACMAN" "${PACMAN_ARGS[@]}" -Qq |
+  grep -E "$BOOT_PKGS_PATTERN" || true)
+printf '%s\n' "${BOOT_PKGS[@]}" | grep -qx 'linux-aarch64' || {
+  echo "rootfs: boot package linux-aarch64 is not installed; refusing an incomplete package database" >&2
+  exit 1
+}
+
+cleanup_rootfs_pacman() {
+  if [ -d "$HOOKS_SAVED" ]; then
+    rm -rf "$ROOTFS/usr/share/libalpm/hooks"
+    mkdir -p "$ROOTFS/usr/share/libalpm"
+    mv "$HOOKS_SAVED" "$ROOTFS/usr/share/libalpm/hooks"
+  fi
+  if [ -d "$LDCONFIG_SAVED" ]; then
+    for path in usr/bin/ldconfig usr/sbin/ldconfig; do
+      if [ -e "$LDCONFIG_SAVED/$path" ]; then
+        mkdir -p "$(dirname "$ROOTFS/$path")"
+        rm -f "$ROOTFS/$path"
+        cp -a "$LDCONFIG_SAVED/$path" "$ROOTFS/$path"
+      fi
+    done
+    rm -rf "$LDCONFIG_SAVED"
+  fi
+}
+trap cleanup_rootfs_pacman EXIT
+rm -rf "$HOOKS_SAVED" "$LDCONFIG_SAVED" "$LDCONFIG_STUB" "$WORK/ldconfig-stub.S"
+
+# The mkinitcpio hooks are deleted permanently; all other hooks are restored after the transaction.
+rm -f "$ROOTFS"/usr/share/libalpm/hooks/*mkinitcpio* 2>/dev/null || true
+if [ -d "$ROOTFS/usr/share/libalpm/hooks" ]; then
+  mv "$ROOTFS/usr/share/libalpm/hooks" "$HOOKS_SAVED"
+fi
+
+if [ "$HOST_ARCH" = x86_64 ]; then
+  HOST_CC="${HOST_CC:-cc}"
+  command -v "$HOST_CC" >/dev/null 2>&1 || {
+    echo "rootfs: host C compiler not found: $HOST_CC (needed for the ldconfig no-op on x86_64)" >&2
+    exit 2
+  }
+  [ -e "$ROOTFS/usr/bin/ldconfig" ] || {
+    echo "rootfs: target has no usr/bin/ldconfig; host pacman would fail in its ldconfig step" >&2
+    exit 1
+  }
+  cat > "$WORK/ldconfig-stub.S" <<'EOF'
+.text
+.globl _start
+.type _start, @function
+_start:
+  mov $60, %rax
+  xor %rdi, %rdi
+  syscall
+EOF
+  "$HOST_CC" -nostdlib -static -no-pie -Wl,-e,_start -o "$LDCONFIG_STUB" "$WORK/ldconfig-stub.S"
+  # Save every original before replacing any. Some filesystems expose usr/bin/ldconfig and
+  # usr/sbin/ldconfig as the same inode; replacing the first path would otherwise poison the
+  # saved copy of the second.
+  for path in usr/bin/ldconfig usr/sbin/ldconfig; do
+    if [ -e "$ROOTFS/$path" ]; then
+      mkdir -p "$LDCONFIG_SAVED/$(dirname "$path")"
+      cp -a "$ROOTFS/$path" "$LDCONFIG_SAVED/$path"
+    fi
+  done
+  for path in usr/bin/ldconfig usr/sbin/ldconfig; do
+    if [ -e "$LDCONFIG_SAVED/$path" ]; then
+      mkdir -p "$(dirname "$ROOTFS/$path")"
+      rm -f "$ROOTFS/$path"
+      cp "$LDCONFIG_STUB" "$ROOTFS/$path"
+      chmod 0755 "$ROOTFS/$path"
+    fi
+  done
+fi
+
+run_pacman "${PACMAN_ARGS[@]}" -R --noconfirm --noscriptlet "${BOOT_PKGS[@]}"
+
+remaining="$("$PACMAN" "${PACMAN_ARGS[@]}" -Qq |
+  grep -E "$BOOT_PKGS_PATTERN" || true)"
+[ -z "$remaining" ] || {
+  echo "rootfs: boot-only packages remain after removal: $remaining" >&2
+  exit 1
+}
+cleanup_rootfs_pacman
+trap - EXIT
+rm -f "$LDCONFIG_STUB" "$WORK/ldconfig-stub.S"
+
 # Trim only things a container does not use at runtime. Keep /usr/include and all shared libraries so the
-# base can still install development tooling and survive rolling updates. The Linux kernel/firmware remain pinned
-# below because the container never boots them; glibc and systemd follow current updates.
+# base can still install development tooling and survive rolling updates. The boot-only packages are gone
+# from the package database; glibc and systemd follow current updates.
 rm -rf \
   "$ROOTFS/boot" "$ROOTFS/usr/lib/modules" "$ROOTFS/usr/lib/firmware" \
   "$ROOTFS/usr/share/doc" "$ROOTFS/usr/share/man" "$ROOTFS/usr/share/info" \
   "$ROOTFS/usr/share/locale" "$ROOTFS/usr/share/i18n" "$ROOTFS/usr/share/vim" \
   "$ROOTFS/usr/share/gir-1.0" "$ROOTFS/usr/lib/udev" \
   "$ROOTFS/usr/lib/security" "$ROOTFS/usr/lib/xtables" "$ROOTFS/usr/share/hwdata"
-# The container never boots its installed kernel. Remove mkinitcpio's ALPM hooks so an unrelated update (systemd,
-# initcpio data, cryptsetup) cannot trigger an initramfs build with the trimmed /boot and modules. The mkinitcpio
-# package is also pinned below so a package upgrade cannot restore these hooks.
+# Defensive: the mkinitcpio package is gone, so no later package transaction should restore its hooks. Delete any
+# residue left by an upstream packaging change; otherwise an initcpio-data update could try to build an initramfs
+# with the trimmed /boot and modules.
 rm -f "$ROOTFS"/usr/share/libalpm/hooks/*mkinitcpio*
 rm -rf "$ROOTFS/var/cache/pacman/pkg"/* 2>/dev/null || true
 find "$ROOTFS/usr/lib" -name '*.a' -delete 2>/dev/null || true
@@ -150,10 +296,12 @@ MNTID_SO="$ROOTFS/usr/lib/libmessagent-mntid.so"
 "$MNTID_CC" -shared -fPIC -O2 -Wall -Wextra -Werror -o "$MNTID_SO" "$MNTID_SRC"
 printf '/usr/lib/libmessagent-mntid.so\n' > "$ROOTFS/etc/ld.so.preload"
 
-# Roll through the container safely: keep the kernel/firmware pinned and stop updates from re-extracting trimmed
-# docs/locales/firmware/kernel files. DisableSandbox and CheckSpace are proot compatibility settings (pacman has no
-# Landlock and cannot resolve cachedir mount points under proot's /proc). HoldPkg already defaults to "pacman glibc"
-# upstream and is left untouched; mirrorlist is also left as the distribution ships it.
+# Roll through the container safely: stop updates from re-extracting trimmed docs/locales/kernel files.
+# The boot-only packages are already removed from the package database; no IgnorePkg hold is needed, so a
+# later pacman -Syu can move every installed package (including glibc and systemd) as one transaction.
+# DisableSandbox and CheckSpace are proot compatibility settings (pacman has no Landlock and cannot resolve
+# cachedir mount points under proot's /proc). HoldPkg already defaults to "pacman glibc" upstream and is left
+# untouched; mirrorlist is also left as the distribution ships it.
 python3 - "$ROOTFS/etc/pacman.conf" <<'PACMANCFG'
 import sys
 path = sys.argv[1]
@@ -162,7 +310,6 @@ drop = ("IgnorePkg", "NoExtract", "DisableSandbox", "CheckSpace", "#CheckSpace")
 insert = [
     "DisableSandbox",
     "#CheckSpace   # proot cannot resolve cachedir mount points from /proc",
-    "IgnorePkg = linux-aarch64 linux-api-headers linux-firmware* mkinitcpio",
     "NoExtract = usr/share/man/* usr/share/doc/* usr/share/locale/* usr/share/info/* usr/share/i18n/* usr/lib/firmware/* usr/lib/modules/* boot/*",
 ]
 out = []

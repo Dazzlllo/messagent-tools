@@ -31,9 +31,9 @@ artifacts.
 
 The rootfs is an aggregate of Arch Linux ARM packages with the official Node.js linux-arm64 release,
 the project's mount-id shim (`tools/messagent-mntid.c`) and build-time configuration changes. It is
-not a single licensed work. The build removes documentation and locales but keeps
-`/usr/share/licenses`; package metadata remains in the pacman database. Node's upstream `LICENSE` is
-kept at `/opt/node-runtime/LICENSE`.
+not a single licensed work. The build removes documentation, locales and the boot-only packages
+(`linux-aarch64`, `linux-firmware*`, `mkinitcpio`), but keeps `/usr/share/licenses`; package metadata
+remains in the pacman database. Node's upstream `LICENSE` is kept at `/opt/node-runtime/LICENSE`.
 
 The rootfs and the runtime are installed separately from the phone app. Their upstream licences
 continue to apply to the parts they contain.

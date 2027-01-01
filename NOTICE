@@ -32,9 +32,10 @@ Ripgrep archive (`rg-<version>-arm64-android`)
 Root filesystem archive (`rootfs-archarm-*.tar.gz`)
 --------------------------------------------------
 - **Arch Linux ARM packages** — each package keeps its own licence. The rootfs is an aggregate,
-  not a single licensed work. Package licence files remain under `/usr/share/licenses` in the
-  archive, and the pacman database records the package metadata. Source packages are available
-  from the Arch Linux package sources.
+  not a single licensed work. The build removes boot-only packages (`linux-aarch64`,
+  `linux-firmware*`, `mkinitcpio`); package licence files remain under `/usr/share/licenses` in
+  the archive, and the pacman database records the remaining package metadata. Source packages
+  are available from the Arch Linux package sources.
 - **Node.js** — MIT for Node.js, together with the third-party licences recorded in Node's
   `LICENSE`. The official linux-arm64 release used by the build keeps that file at
   `/opt/node-runtime/LICENSE`. Source: <https://github.com/nodejs/node>.

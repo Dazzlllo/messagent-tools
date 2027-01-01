@@ -50,10 +50,16 @@ jobs:
       - name: Check licence evidence
         run: node tools/licence-guard.mjs
 
-      - name: Install aarch64 glibc cross compiler
+      - name: Install rootfs build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu pacman-package-manager
+
+      - name: Allow unprivileged user namespaces for host pacman
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - name: Build the rootfs
         env:
@@ -79,6 +85,15 @@ jobs:
           grep -q '^./opt/node-runtime/bin/node$' <<<"$TOC"
           grep -qx './usr/lib/libmessagent-mntid.so' <<<"$TOC"
           test "$(tar -xOf "$ART" ./etc/ld.so.preload)" = '/usr/lib/libmessagent-mntid.so'
+          grep -q '^./var/lib/pacman/local/base-[^/]*/desc$' <<<"$TOC"
+          if grep -Eq '^\./var/lib/pacman/local/(linux-aarch64|linux-firmware|mkinitcpio)' <<<"$TOC"; then
+            echo "boot-only package remains in the rootfs package database" >&2
+            exit 1
+          fi
+          if tar -xOf "$ART" ./etc/pacman.conf | grep -q '^IgnorePkg'; then
+            echo "rootfs must not pin packages with IgnorePkg" >&2
+            exit 1
+          fi
           sha256sum "$ART"
           echo "artifact=$ART" >> "$GITHUB_OUTPUT"
 
