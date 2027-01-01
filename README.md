@@ -22,7 +22,7 @@ manual. No upstream webhook starts a build.
 | Workflow | Inputs | Output |
 |---|---|---|
 | `runtime-android` | `opencode_tag` (default `v2.5.1`), `bun_version` (default `1.4.5`), `ripgrep_version` (default `15.1.0`), `publish` | builds the bionic runtime, compiles the pinned ripgrep as `bin/rg`, verifies the Android ELF interpreter, and packs `runtime-<ver>.tar.gz`; `publish=true` uploads it to the release `runtime-v<ver>` |
-| `sandbox-bundle` | `version` (default `2027.5`), `publish` | packs `linux-sandbox-<ver>.tar.gz` from `sandbox-bundle/`; `publish=true` uploads it to the release `sandbox-<ver>` |
+| `sandbox-bundle` | `version` (default `2027.6`), `publish` | packs `linux-sandbox-<ver>.tar.gz` from `sandbox-bundle/`; `publish=true` uploads it to the release `sandbox-<ver>` |
 | `rootfs-archarm` | `version`, `node_version`, `upstream_fingerprint`, `publish` | downloads Arch Linux ARM aarch64 latest + official Node linux-arm64, removes boot-only packages (`linux-aarch64`, firmware, mkinitcpio) from the package database, prunes docs/firmware, installs the guest statx mount-id shim, packs `rootfs-archarm-<ver>.tar.gz`; `publish=true` uploads it to the release `rootfs-archarm-<ver>` |
 | `rootfs-debian` | `version`, `suite` (default `trixie`), `node_version`, `upstream_fingerprint`, `publish` | bootstraps Debian stable arm64 with debootstrap through qemu-user, keeps the package copyright notices, prunes docs/man/locales/kernel files, installs the guest statx mount-id shim, packs `rootfs-debian-<ver>.tar.gz`; `publish=true` uploads it to the release `rootfs-debian-<ver>` |
 | `upstream-watchdog` | scheduled hourly at minute 23 UTC | checks opencode's latest release (builds runtime if its release asset is absent), Node latest (rootfs rebuilds on the next hourly check when the Node version changes) and Arch Linux ARM latest (rootfs rebuilds after a full month only when the upstream fingerprint changes), then calls the relevant reusable build workflow |
@@ -43,8 +43,8 @@ bash tools/build-runtime-android.sh --out "$PWD/.cache/runtime-line"
 
 # sandbox bundle
 node --test sandbox-bundle/server.test.mjs
-bash sandbox-bundle/build.sh 2027.5
-# -> sandbox-bundle/dist/linux-sandbox-2027.5.tar.gz
+bash sandbox-bundle/build.sh 2027.6
+# -> sandbox-bundle/dist/linux-sandbox-2027.6.tar.gz
 
 # rootfs (Arch Linux ARM aarch64 latest + current official Node)
 bash tools/build-rootfs-archarm.sh --version 2026.12.17.0945 --out "$PWD/.cache/rootfs"

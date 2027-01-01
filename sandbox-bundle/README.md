@@ -50,7 +50,7 @@ guest left root-owned files.
 ## Build and install
 
 ```sh
-sandbox-bundle/build.sh 2027.5                     # → sandbox-bundle/dist/linux-sandbox-2027.5.tar.gz
+sandbox-bundle/build.sh 2027.6                     # → sandbox-bundle/dist/linux-sandbox-2027.6.tar.gz
 # on the phone (or through the app's Sandbox screen → Install a bundle):
 messagentd -root <files>/opencode -sandbox-install <unpacked bundle dir>
 ```

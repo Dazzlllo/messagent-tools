@@ -276,9 +276,12 @@ function runCommand({ command, cwd, timeoutMs }, home) {
 }
 
 /** Run an argv without a shell: package names are data, never syntax. */
-function runProgram(program, argv, timeoutMs, home) {
-  return runProcess(program, argv, { cwd: '/', env: sessionEnv(home) }, timeoutMs, 10 * 60 * 1000, 15 * 60 * 1000);
+function runProgram(program, argv, timeoutMs, home, extraEnv = {}) {
+  return runProcess(program, argv, { cwd: '/', env: { ...sessionEnv(home), ...extraEnv } }, timeoutMs, 10 * 60 * 1000, 15 * 60 * 1000);
 }
+
+/** Debian maintainer scripts run without a terminal; make debconf choose the noninteractive frontend. */
+const APT_ENV = { DEBIAN_FRONTEND: 'noninteractive', DEBCONF_NONINTERACTIVE_SEEN: 'true' };
 
 /** Location of pacman's GnuPG home. The environment override exists so the stdio tests can watch the preflight without
  * touching a host's own /etc. */
@@ -513,7 +516,7 @@ async function callTool(name, args, meta) {
       }
       if (upgrades && manager === 'apt') {
         // Debian stable does not have Arch's rolling partial-upgrade rule; sync apt before resolving the transaction.
-        const refresh = await runProgram('apt-get', ['update'], args?.timeoutMs, home);
+        const refresh = await runProgram('apt-get', ['update'], args?.timeoutMs, home, APT_ENV);
         if (refresh.code !== 0 || refresh.timedOut) {
           const parts = [`refresh exit ${refresh.code}`];
           if (refresh.out) parts.push(refresh.out);
@@ -522,7 +525,7 @@ async function callTool(name, args, meta) {
           return { content: [{ type: 'text', text: clamp(parts.join('\n')) }], isError: true };
         }
       }
-      const r = await runProgram(program, argv, args?.timeoutMs, home);
+      const r = await runProgram(program, argv, args?.timeoutMs, home, manager === 'apt' ? APT_ENV : {});
       const parts = [`exit ${r.code}`];
       if (r.out) parts.push(r.out);
       if (r.err) parts.push(`[stderr]\n${r.err}`);

@@ -350,6 +350,23 @@ test('sb_pkg apt upgrade refreshes the database and runs a full upgrade', async 
   await client.close();
 });
 
+test('sb_pkg gives apt a noninteractive debconf frontend', async (t) => {
+  const bin = await mkdtemp(path.join(tmpdir(), 'sb-pkg-apt-env-'));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  const log = path.join(bin, 'calls');
+  await writeFile(path.join(bin, 'apt-get'), `#!/bin/bash\nprintf '%s|%s|%s\\n' \"$DEBIAN_FRONTEND\" \"$DEBCONF_NONINTERACTIVE_SEEN\" \"$*\" >> '${log}'\nexit 0\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH || ''}` };
+  const client = startClient(t, env);
+  const reply = await client.request('tools/call', {
+    name: 'sb_pkg',
+    arguments: { manager: 'apt', action: 'install', names: ['git'] },
+  });
+  assert.equal(reply.result.isError, false);
+  assert.equal((await readFile(log, 'utf8')).trim().split('\n').join('|'),
+    'noninteractive|true|update|noninteractive|true|install -y git');
+  await client.close();
+});
+
 test('sb_pkg refuses option-shaped names before invoking a package manager', async (t) => {
   const client = startClient(t);
   const reply = await client.request('tools/call', {
