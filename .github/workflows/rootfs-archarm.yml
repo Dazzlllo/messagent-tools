@@ -86,6 +86,10 @@ jobs:
           grep -qx './usr/lib/libmessagent-mntid.so' <<<"$TOC"
           test "$(tar -xOf "$ART" ./etc/ld.so.preload)" = '/usr/lib/libmessagent-mntid.so'
           grep -q '^./var/lib/pacman/local/base-[^/]*/desc$' <<<"$TOC"
+          grep -qx './etc/messagent/rootfs.json' <<<"$TOC"
+          META="$(tar -xOf "$ART" ./etc/messagent/rootfs.json)"
+          grep -q '"glibcVersion"' <<<"$META"
+          grep -q '"minKernel"' <<<"$META"
           if grep -Eq '^\./var/lib/pacman/local/(linux-aarch64|linux-firmware|mkinitcpio)' <<<"$TOC"; then
             echo "boot-only package remains in the rootfs package database" >&2
             exit 1
@@ -96,6 +100,7 @@ jobs:
           fi
           sha256sum "$ART"
           echo "artifact=$ART" >> "$GITHUB_OUTPUT"
+          python3 -c 'import json,sys; print("glibc=" + json.load(sys.stdin)["glibcVersion"])' <<<"$META" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -111,12 +116,14 @@ jobs:
           NODE_VERSION: ${{ inputs.node_version }}
           FINGERPRINT: ${{ inputs.upstream_fingerprint }}
           ARTIFACT: ${{ steps.judge.outputs.artifact }}
+          GLIBC: ${{ steps.judge.outputs.glibc }}
         run: |
           set -euo pipefail
           TAG="rootfs-archarm-${VERSION}"
           BODY="Automated Arch Linux ARM aarch64 rootfs build."
           BODY="${BODY}"$'\n'"Node: v${NODE_VERSION:-latest}"
           BODY="${BODY}"$'\n'"upstream-fingerprint: ${FINGERPRINT}"
+          BODY="${BODY}"$'\n'"glibc: ${GLIBC}"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "rootfs archarm ${VERSION}" --notes "$BODY"
           gh release upload "$TAG" "$ARTIFACT" --clobber
 

@@ -63,7 +63,10 @@ sandbox and CheckSpace checks and prevents updates from re-extracting trimmed do
 `NoExtract`. glibc and the systemd family are intentionally not pinned and can follow full updates. Headers and shared
 libraries are kept so development tooling remains usable; `/usr/lib/systemd` is retained because its shared library is
 needed by the package manager's systemd-sysusers and systemd-tmpfiles hooks. Node is placed at `/opt/node-runtime`
-with `/usr/local/bin` links, and `/etc/resolv.conf` is static because proot has no systemd-resolved.
+with `/usr/local/bin` links, and `/etc/resolv.conf` is static because proot has no systemd-resolved. Each build reads
+the target's glibc package version, records it in `/etc/messagent/rootfs.json` (with `minKernel` from
+`tools/rootfs-archarm-glibc.json`) and warns when it differs from the accepted baseline; it does not fail the build,
+because the warning is for compatibility tracking, not a user-facing gate.
 
 The rootfs also ships `/usr/lib/libmessagent-mntid.so` in `/etc/ld.so.preload`. Android kernels before 5.8 (and
 proot's missing name_to_handle_at) leave systemd 256+'s statx-based path chasing without a mount id; the shim fills

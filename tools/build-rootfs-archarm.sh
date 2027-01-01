@@ -276,6 +276,49 @@ rm -f "$ROOTFS"/usr/share/libalpm/hooks/*mkinitcpio*
 rm -rf "$ROOTFS/var/cache/pacman/pkg"/* 2>/dev/null || true
 find "$ROOTFS/usr/lib" -name '*.a' -delete 2>/dev/null || true
 
+# glibc is the one package whose ABI and kernel floor can invalidate a whole rootfs update. Record what this build
+# actually contains, and compare it with the last accepted value. This is deliberately a warning, not a gate: a device
+# whose kernel is below glibc's floor cannot be repaired by another rootfs update, and users asked to keep normal
+# full-upgrade behavior while being told that support is no longer guaranteed.
+GLIBC_DESC="$(find "$ROOTFS/var/lib/pacman/local" -path '*/glibc-*/desc' -type f 2>/dev/null | head -1)"
+[ -n "$GLIBC_DESC" ] || { echo "rootfs: glibc package is missing from the target database" >&2; exit 1; }
+GLIBC_VERSION="$(awk '/^%VERSION%$/{getline; print; exit}' "$GLIBC_DESC")"
+[ -n "$GLIBC_VERSION" ] || { echo "rootfs: could not read the target glibc version" >&2; exit 1; }
+GLIBC_BASELINE="$ROOT/tools/rootfs-archarm-glibc.json"
+[ -f "$GLIBC_BASELINE" ] || { echo "rootfs: missing glibc baseline: $GLIBC_BASELINE" >&2; exit 1; }
+GLIBC_UPSTREAM="${GLIBC_VERSION%%+*}"
+GLIBC_UPSTREAM="${GLIBC_UPSTREAM%%-*}"
+GLIBC_BASELINE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["glibc"])' "$GLIBC_BASELINE")"
+GLIBC_CHANGED=false
+if [ "$GLIBC_VERSION" != "$GLIBC_BASELINE_VERSION" ]; then
+  GLIBC_CHANGED=true
+  echo "rootfs: glibc changed since the accepted baseline: $GLIBC_BASELINE_VERSION -> $GLIBC_VERSION" >&2
+  echo "rootfs: review minKernel/proot compatibility, then update tools/rootfs-archarm-glibc.json" >&2
+else
+  echo "rootfs: glibc $GLIBC_VERSION (matches the accepted baseline)"
+fi
+mkdir -p "$ROOTFS/etc/messagent"
+python3 - "$ROOTFS" "$VERSION" "$GLIBC_VERSION" "$GLIBC_UPSTREAM" "$GLIBC_BASELINE" "$GLIBC_CHANGED" <<'PYMETA'
+import json, os, sys
+rootfs, version, glibc, upstream, baseline_path, changed = sys.argv[1:]
+baseline = json.load(open(baseline_path, encoding="utf-8"))
+metadata = {
+    "id": "archarm",
+    "version": version,
+    "distro": "archarm",
+    "packageManager": "pacman",
+    "glibcVersion": glibc,
+    "glibcUpstream": upstream,
+    "minKernel": baseline["minKernel"],
+    "testedKernel": baseline["testedKernel"],
+    "glibcChanged": changed == "true",
+}
+os.makedirs(os.path.join(rootfs, "etc", "messagent"), exist_ok=True)
+with open(os.path.join(rootfs, "etc", "messagent", "rootfs.json"), "w", encoding="utf-8") as f:
+    json.dump(metadata, f, indent=2)
+    f.write("\n")
+PYMETA
+
 mkdir -p "$ROOTFS/opt/node-runtime" "$ROOTFS/opt/node" "$ROOTFS/usr/local/bin" \
          "$ROOTFS/root" "$ROOTFS/tmp" "$ROOTFS/dev/shm" "$ROOTFS/var/cache/pacman/pkg" "$ROOTFS/var/lib/pacman"
 cp -a "$NODE_DIR"/. "$ROOTFS/opt/node-runtime/"

@@ -1,0 +1,6 @@
+{
+  "glibc": "2.43+r22+g8362e8ce10b2-2",
+  "glibcUpstream": "2.43",
+  "minKernel": "4.4",
+  "testedKernel": "4.19"
+}
