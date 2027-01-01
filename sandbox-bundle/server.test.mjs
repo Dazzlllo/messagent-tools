@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -365,4 +365,41 @@ test('the privileged launcher normalizes files before and after the guest', asyn
   assert.match(script, /gpgconf --homedir \/etc\/pacman\.d\/gnupg --kill gpg-agent/);
   assert.doesNotMatch(script, /mount.*--bind.*SB_BUNDLE/, 'the host bundle must not be mounted into the guest');
   assert.match(script, /chroot.*SB_SERVER_CODE/);
+});
+
+test('sb_pkg warns and removes rootfs metadata when glibc changes', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'sb-pkg-glibc-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const prefix = path.join(root, 'rootfs');
+  const status = path.join(prefix, 'var/lib/dpkg/status');
+  const metadata = path.join(prefix, 'etc/messagent/rootfs.json');
+  await mkdir(path.dirname(status), { recursive: true });
+  await mkdir(path.dirname(metadata), { recursive: true });
+  await writeFile(status, 'Package: libc6\nVersion: 2.43\n\n');
+  await writeFile(metadata, '{"minKernel":"4.4"}\n');
+  const bin = path.join(root, 'bin');
+  await mkdir(bin);
+  const script = `#!/bin/bash
+if [ "$1" = "update" ]; then exit 0; fi
+printf 'Package: libc6\\nVersion: 2.44\\n\\n' > '${status}'
+printf 'installed\\n'
+`;
+  await writeFile(path.join(bin, 'apt-get'), script, { mode: 0o755 });
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH || ''}`,
+    MESSAGENT_ROOTFS_PREFIX: prefix,
+  };
+  const client = startClient(t, env);
+  const reply = await client.request('tools/call', {
+    name: 'sb_pkg',
+    arguments: { manager: 'apt', action: 'install', names: ['libc6'] },
+  });
+  assert.equal(reply.result.isError, false);
+  const text = reply.result.content[0].text;
+  assert.match(text, /RootFS warning: glibc version changed to 2\.44/);
+  assert.match(text, /Kernel compatibility is not verified\./);
+  assert.match(text, /Test the sandbox before relying on it\./);
+  await assert.rejects(stat(metadata), (e) => e.code === 'ENOENT');
+  await client.close();
 });

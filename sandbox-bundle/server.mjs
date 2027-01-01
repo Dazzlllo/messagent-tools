@@ -12,7 +12,7 @@
 // with nothing but the standard library. `npm install` inside the userland would otherwise be a prerequisite for the
 // sandbox that exists to run `npm install`.
 import { spawn } from 'node:child_process';
-import { open, writeFile, mkdir, readdir, stat } from 'node:fs/promises';
+import { open, writeFile, mkdir, readdir, stat, readFile, unlink } from 'node:fs/promises';
 import process from 'node:process';
 import readline from 'node:readline';
 
@@ -314,6 +314,50 @@ async function ensurePacmanKeyring(timeoutMs, home) {
   return null;
 }
 
+
+/// The guest paths can be prefixed in the stdio tests; on a device the prefix is empty and `/` is the rootfs.
+const ROOTFS_PREFIX = process.env.MESSAGENT_ROOTFS_PREFIX || '';
+const ROOTFS_METADATA = `${ROOTFS_PREFIX}/etc/messagent/rootfs.json`;
+
+/** Reads the installed libc package without spawning it. A glibc upgrade can make new processes fail before a
+ * comparison would be useful, so the package database is the honest source. */
+async function readLibcVersion() {
+  try {
+    const local = `${ROOTFS_PREFIX}/var/lib/pacman/local`;
+    for (const name of await readdir(local)) {
+      if (!name.startsWith('glibc-')) continue;
+      const desc = await readFile(`${local}/${name}/desc`, 'utf8');
+      const lines = desc.split('\n');
+      const at = lines.indexOf('%VERSION%');
+      const version = at >= 0 ? lines[at + 1]?.trim() : '';
+      if (version) return version;
+    }
+  } catch {
+    // Not an Arch rootfs.
+  }
+  try {
+    const status = await readFile(`${ROOTFS_PREFIX}/var/lib/dpkg/status`, 'utf8');
+    for (const block of status.split(/\n\n+/)) {
+      if (!/^Package: libc6$/m.test(block)) continue;
+      const version = /^Version: (.+)$/m.exec(block)?.[1]?.trim();
+      if (version) return version;
+    }
+  } catch {
+    // Not a Debian rootfs.
+  }
+  return '';
+}
+
+/** Drops the build metadata once glibc changes: its minKernel no longer describes the installed libc. */
+async function removeRootfsMetadata() {
+  try {
+    await unlink(ROOTFS_METADATA);
+    return true;
+  } catch (e) {
+    return e?.code === 'ENOENT';
+  }
+}
+
 async function callTool(name, args, meta) {
   const home = sessionHome(meta);
   await ensureSessionHome(home);
@@ -403,6 +447,7 @@ async function callTool(name, args, meta) {
           : action === 'install' ? ['install', '-y', ...names]
             : ['remove', '-y', ...names];
       const program = manager === 'pacman' ? 'pacman' : action === 'list' ? 'dpkg' : 'apt-get';
+      const libcBefore = action === 'install' ? await readLibcVersion() : '';
       if (manager === 'pacman' && action === 'install') {
         const keyringProblem = await ensurePacmanKeyring(args?.timeoutMs, home);
         if (keyringProblem) return textResult(keyringProblem, true);
@@ -423,6 +468,16 @@ async function callTool(name, args, meta) {
       if (r.out) parts.push(r.out);
       if (r.err) parts.push(`[stderr]\n${r.err}`);
       if (r.timedOut) parts.push('[timed out — the command was killed]');
+      if (action === 'install') {
+        const libcAfter = await readLibcVersion();
+        if (libcBefore && libcAfter && libcBefore !== libcAfter) {
+          const removed = await removeRootfsMetadata();
+          parts.push(`RootFS warning: glibc version changed to ${libcAfter}`);
+          parts.push('Kernel compatibility is not verified.');
+          parts.push('Test the sandbox before relying on it.');
+          if (!removed) parts.push('RootFS metadata could not be removed.');
+        }
+      }
       return { content: [{ type: 'text', text: clamp(parts.join('\n')) }], isError: r.code !== 0 || r.timedOut };
     }
     case 'sb_info': {
