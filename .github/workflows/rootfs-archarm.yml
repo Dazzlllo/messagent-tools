@@ -94,7 +94,8 @@ jobs:
             echo "boot-only package remains in the rootfs package database" >&2
             exit 1
           fi
-          if tar -xOf "$ART" ./etc/pacman.conf | grep -q '^IgnorePkg'; then
+          PACMAN_CONF="$(tar -xOf "$ART" ./etc/pacman.conf)"
+          if grep -q '^IgnorePkg' <<<"$PACMAN_CONF"; then
             echo "rootfs must not pin packages with IgnorePkg" >&2
             exit 1
           fi
