@@ -82,12 +82,12 @@ const TOOLS = [
   },
   {
     name: 'sb_pkg',
-    description: 'distro packages: list | install | remove (pacman install does a full upgrade; apt also supported)',
+    description: 'distro packages: list | install | remove | upgrade',
     inputSchema: {
       type: 'object',
       properties: {
-        manager: { type: 'string', enum: ['pacman', 'apt'], description: 'default pacman' },
-        action: { type: 'string', enum: ['list', 'install', 'remove'], description: 'default list' },
+        manager: { type: 'string', enum: ['pacman', 'apt'], description: 'default: rootfs package manager' },
+        action: { type: 'string', enum: ['list', 'install', 'remove', 'upgrade'], description: 'default list' },
         names: { type: 'array', items: { type: 'string' }, description: 'for install/remove' },
         timeoutMs: { type: 'integer', description: 'default 600000' },
       },
@@ -96,7 +96,7 @@ const TOOLS = [
   },
   {
     name: 'sb_info',
-    description: 'sandbox facts: rootfs, uid, backend, toolchain it has',
+    description: 'sandbox facts: rootfs, distro, tools, toolchain',
     inputSchema: { type: 'object', properties: {}, required: [] },
   },
 ];
@@ -319,6 +319,59 @@ async function ensurePacmanKeyring(timeoutMs, home) {
 const ROOTFS_PREFIX = process.env.MESSAGENT_ROOTFS_PREFIX || '';
 const ROOTFS_METADATA = `${ROOTFS_PREFIX}/etc/messagent/rootfs.json`;
 
+/** The image's own build metadata, or an empty object when the tree predates it. */
+async function readRootfsMetadata() {
+  try {
+    const parsed = JSON.parse(await readFile(ROOTFS_METADATA, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    // Missing or unreadable metadata is expected for old images and after a glibc-changing transaction; the tools
+    // below still identify the package manager from the tree itself.
+    return {};
+  }
+}
+
+const ROOTFS_TOOL_PATHS = {
+  sh: ['bin/sh', 'usr/bin/sh', 'bin/busybox'],
+  node: ['usr/bin/node', 'bin/node', 'usr/local/bin/node'],
+  npm: ['usr/bin/npm', 'bin/npm', 'usr/local/bin/npm'],
+  pnpm: ['usr/bin/pnpm', 'bin/pnpm', 'usr/local/bin/pnpm', 'usr/local/bin/corepack'],
+  git: ['usr/bin/git', 'bin/git'],
+  python3: ['usr/bin/python3', 'bin/python3'],
+  apk: ['sbin/apk', 'usr/sbin/apk'],
+  pacman: ['usr/bin/pacman'],
+  apt: ['usr/bin/apt-get', 'usr/bin/apt'],
+  dpkg: ['usr/bin/dpkg'],
+};
+
+/** Tools the root filesystem really has. A path that exists without an execute bit is data, not a tool. */
+async function probeRootfsTools() {
+  const found = {};
+  for (const [name, paths] of Object.entries(ROOTFS_TOOL_PATHS)) {
+    for (const rel of paths) {
+      try {
+        const st = await stat(`${ROOTFS_PREFIX}/${rel}`);
+        if (st.isFile() && (st.mode & 0o111) !== 0) {
+          found[name] = rel;
+          break;
+        }
+      } catch {
+        // This candidate is absent; try the next.
+      }
+    }
+  }
+  return found;
+}
+
+/** The package manager the image was built for, falling back to what the tree actually carries. */
+async function resolvePackageManager(requested, metadata, tools) {
+  if (requested === 'apt' || requested === 'pacman') return requested;
+  if (metadata.packageManager === 'apt' || metadata.packageManager === 'pacman') {
+    return metadata.packageManager;
+  }
+  return tools.apt && !tools.pacman ? 'apt' : 'pacman';
+}
+
 /** Reads the installed libc package without spawning it. A glibc upgrade can make new processes fail before a
  * comparison would be useful, so the package database is the honest source. */
 async function readLibcVersion() {
@@ -425,13 +478,16 @@ async function callTool(name, args, meta) {
       return textResult(`# ${dir}\n${rows.join('\n')}${more}`);
     }
     case 'sb_pkg': {
-      const manager = args?.manager === 'apt' ? 'apt' : 'pacman';
-      const action = ['list', 'install', 'remove'].includes(args?.action) ? args.action : '';
-      if (!action) return textResult('action must be list | install | remove', true);
+      const metadata = await readRootfsMetadata();
+      const tools = await probeRootfsTools();
+      const manager = await resolvePackageManager(args?.manager, metadata, tools);
+      const action = ['list', 'install', 'remove', 'upgrade'].includes(args?.action) ? args.action : '';
+      if (!action) return textResult('action must be list | install | remove | upgrade', true);
       const names = Array.isArray(args?.names) ? args.names.map(String).filter(Boolean) : [];
       if ((action === 'install' || action === 'remove') && names.length === 0) {
         return textResult('install/remove need names', true);
       }
+      if (action === 'upgrade' && names.length > 0) return textResult('upgrade takes no names', true);
       // A leading dash would be parsed by pacman/apt-get as an option, not as a package. The claim that package names
       // are data only holds if option-shaped names are refused before the manager sees them.
       if (names.some((n) => !/^[A-Za-z0-9@+._][A-Za-z0-9@+._-]*$/.test(n))) {
@@ -442,18 +498,21 @@ async function callTool(name, args, meta) {
           // Arch does not support partial upgrades. A pacman install is a full transaction so the
           // package that needs a newer glibc and the whole base that supplies it move together.
           : action === 'install' ? ['-Syu', '--needed', '--noconfirm', ...names]
-            : ['-Rns', '--noconfirm', ...names]
+            : action === 'upgrade' ? ['-Syu', '--noconfirm']
+              : ['-Rns', '--noconfirm', ...names]
         : action === 'list' ? ['-l']
           : action === 'install' ? ['install', '-y', ...names]
-            : ['remove', '-y', ...names];
+            : action === 'upgrade' ? ['full-upgrade', '-y']
+              : ['remove', '-y', ...names];
       const program = manager === 'pacman' ? 'pacman' : action === 'list' ? 'dpkg' : 'apt-get';
-      const libcBefore = action === 'install' ? await readLibcVersion() : '';
-      if (manager === 'pacman' && action === 'install') {
+      const upgrades = action === 'install' || action === 'upgrade';
+      const libcBefore = upgrades ? await readLibcVersion() : '';
+      if (manager === 'pacman' && upgrades) {
         const keyringProblem = await ensurePacmanKeyring(args?.timeoutMs, home);
         if (keyringProblem) return textResult(keyringProblem, true);
       }
-      if (action === 'install' && manager === 'apt') {
-        // Debian stable does not have Arch's rolling partial-upgrade rule; sync apt before resolving an install.
+      if (upgrades && manager === 'apt') {
+        // Debian stable does not have Arch's rolling partial-upgrade rule; sync apt before resolving the transaction.
         const refresh = await runProgram('apt-get', ['update'], args?.timeoutMs, home);
         if (refresh.code !== 0 || refresh.timedOut) {
           const parts = [`refresh exit ${refresh.code}`];
@@ -468,7 +527,7 @@ async function callTool(name, args, meta) {
       if (r.out) parts.push(r.out);
       if (r.err) parts.push(`[stderr]\n${r.err}`);
       if (r.timedOut) parts.push('[timed out — the command was killed]');
-      if (action === 'install') {
+      if (upgrades) {
         const libcAfter = await readLibcVersion();
         if (libcBefore && libcAfter && libcBefore !== libcAfter) {
           const removed = await removeRootfsMetadata();
@@ -481,14 +540,22 @@ async function callTool(name, args, meta) {
       return { content: [{ type: 'text', text: clamp(parts.join('\n')) }], isError: r.code !== 0 || r.timedOut };
     }
     case 'sb_info': {
+      const metadata = await readRootfsMetadata();
       const info = {
         rootfs: process.env.SB_ROOTFS || '(unknown)',
         bundle: process.env.SB_BUNDLE || '(unknown)',
+        backend: process.env.SB_BACKEND || '',
+        distro: metadata.distro || '',
+        distroVersion: metadata.distroVersion || '',
+        suite: metadata.suite || '',
+        packageManager: metadata.packageManager || '',
         node: process.version,
         uid: typeof process.getuid === 'function' ? process.getuid() : null,
         cwd: process.cwd(),
         path: process.env.PATH,
         home: home || process.env.HOME,
+        toolchain: process.env.SB_TOOLCHAIN || '',
+        tools: Object.keys(await probeRootfsTools()).sort(),
       };
       return textResult(JSON.stringify(info, null, 2));
     }

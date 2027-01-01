@@ -256,6 +256,100 @@ test('sb_pkg refreshes the apt database before an install', async (t) => {
   await client.close();
 });
 
+test('sb_pkg follows the rootfs metadata when no manager is named', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'sb-pkg-meta-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const prefix = path.join(root, 'rootfs');
+  await mkdir(path.join(prefix, 'etc/messagent'), { recursive: true });
+  await writeFile(path.join(prefix, 'etc/messagent/rootfs.json'),
+    JSON.stringify({ distro: 'debian', packageManager: 'apt' }));
+  const bin = path.join(root, 'bin');
+  await mkdir(bin);
+  const log = path.join(bin, 'calls');
+  await writeFile(path.join(bin, 'dpkg'), `#!/bin/bash\nprintf 'dpkg %s\\n' "$*" >> '${log}'\nexit 0\n`, { mode: 0o755 });
+  await writeFile(path.join(bin, 'pacman'), `#!/bin/bash\nprintf 'pacman %s\\n' "$*" >> '${log}'\nexit 0\n`, { mode: 0o755 });
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH || ''}`,
+    MESSAGENT_ROOTFS_PREFIX: prefix,
+  };
+  const client = startClient(t, env);
+  const reply = await client.request('tools/call', {
+    name: 'sb_pkg',
+    arguments: { action: 'list' },
+  });
+  assert.equal(reply.result.isError, false);
+  assert.equal((await readFile(log, 'utf8')).trim(), 'dpkg -l');
+  await client.close();
+});
+
+test('sb_pkg identifies an apt rootfs from the tree when the metadata is gone', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'sb-pkg-tree-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const prefix = path.join(root, 'rootfs');
+  await mkdir(path.join(prefix, 'usr/bin'), { recursive: true });
+  await writeFile(path.join(prefix, 'usr/bin/apt-get'), '#!/bin/sh\n', { mode: 0o755 });
+  const bin = path.join(root, 'bin');
+  await mkdir(bin);
+  const log = path.join(bin, 'calls');
+  await writeFile(path.join(bin, 'dpkg'), `#!/bin/bash\nprintf 'dpkg %s\\n' "$*" >> '${log}'\nexit 0\n`, { mode: 0o755 });
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH || ''}`,
+    MESSAGENT_ROOTFS_PREFIX: prefix,
+  };
+  const client = startClient(t, env);
+  const reply = await client.request('tools/call', {
+    name: 'sb_pkg',
+    arguments: { action: 'list' },
+  });
+  assert.equal(reply.result.isError, false);
+  assert.equal((await readFile(log, 'utf8')).trim(), 'dpkg -l');
+  await client.close();
+});
+
+test('sb_info reports the distribution, package manager and tools it found', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'sb-info-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const prefix = path.join(root, 'rootfs');
+  await mkdir(path.join(prefix, 'etc/messagent'), { recursive: true });
+  await writeFile(path.join(prefix, 'etc/messagent/rootfs.json'), JSON.stringify({
+    distro: 'debian', distroVersion: '13', suite: 'trixie', packageManager: 'apt',
+  }));
+  await mkdir(path.join(prefix, 'usr/bin'), { recursive: true });
+  await writeFile(path.join(prefix, 'usr/bin/apt-get'), '#!/bin/sh\n', { mode: 0o755 });
+  await writeFile(path.join(prefix, 'usr/bin/git'), 'data\n', { mode: 0o644 });
+  const env = { ...process.env, MESSAGENT_ROOTFS_PREFIX: prefix, SB_TOOLCHAIN: '/opt/node', SB_BACKEND: 'proot' };
+  const client = startClient(t, env);
+  const reply = await client.request('tools/call', { name: 'sb_info', arguments: {} });
+  const info = JSON.parse(reply.result.content[0].text);
+  assert.equal(info.distro, 'debian');
+  assert.equal(info.distroVersion, '13');
+  assert.equal(info.suite, 'trixie');
+  assert.equal(info.packageManager, 'apt');
+  assert.equal(info.toolchain, '/opt/node');
+  assert.equal(info.backend, 'proot');
+  assert.deepEqual(info.tools, ['apt']);
+  await client.close();
+});
+
+test('sb_pkg apt upgrade refreshes the database and runs a full upgrade', async (t) => {
+  const bin = await mkdtemp(path.join(tmpdir(), 'sb-pkg-upgrade-'));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  const log = path.join(bin, 'calls');
+  await writeFile(path.join(bin, 'apt-get'), `#!/bin/bash\nprintf 'apt-get %s\\n' \"$*\" >> '${log}'\nexit 0\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH || ''}` };
+  const client = startClient(t, env);
+  const reply = await client.request('tools/call', {
+    name: 'sb_pkg',
+    arguments: { manager: 'apt', action: 'upgrade' },
+  });
+  assert.equal(reply.result.isError, false);
+  assert.equal((await readFile(log, 'utf8')).trim().split('\n').join('|'),
+    'apt-get update|apt-get full-upgrade -y');
+  await client.close();
+});
+
 test('sb_pkg refuses option-shaped names before invoking a package manager', async (t) => {
   const client = startClient(t);
   const reply = await client.request('tools/call', {

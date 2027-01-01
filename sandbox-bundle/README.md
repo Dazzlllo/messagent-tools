@@ -22,8 +22,11 @@ server.test.mjs       stdio behavior tests (not packed)
 The daemon picks: `rootCommand` when `-sandbox-root` found a remembered grant, otherwise `command`. proot runs with
 fake uid 0 (`-0`) and `--kill-on-exit` while the host stays the app uid, so `sb_pkg` can pass a package manager's
 root check without adding capabilities. A glibc-changing `sb_pkg` transaction removes `/etc/messagent/rootfs.json` and appends a `RootFS warning:` block; the App shows it as a warning, not a failed turn. The first `sb_pkg` install initializes pacman's missing keyring and runs a full
-`pacman -Syu` transaction with the requested targets; it never performs an unsupported Arch partial upgrade. Apt installs
-refresh with `apt-get update` first. `/dev/shm` is a bind of
+`pacman -Syu` transaction with the requested targets; it never performs an unsupported Arch partial upgrade. Apt
+install/upgrade transactions refresh with `apt-get update` first; `sb_pkg upgrade` runs `full-upgrade` for Debian and
+`pacman -Syu` for Arch. When `sb_pkg` is called without a manager, it uses the one recorded in the rootfs
+metadata, or the package manager the tree actually carries when that metadata is gone; `sb_info` reports the
+distribution, package manager and tools it found, so the agent does not have to assume pacman. `/dev/shm` is a bind of
 the separate sandbox scratch tree (`${SANDBOX_TMP}/shm`) and `TMPDIR` points at the guest's `/tmp`. The chroot launcher
 opts into a private tmpfs `/dev` (device nodes plus `/dev/pts`), `/proc`, `/sys` (`SB_SANDBOX_MOUNTS=1`), binds the same
 private `/dev/shm`, cleans pacman's gpg-agent at exit, and disables mounts if the ROM has no `unshare`. POSIX named
@@ -47,7 +50,7 @@ guest left root-owned files.
 ## Build and install
 
 ```sh
-sandbox-bundle/build.sh 2027.4                     # → sandbox-bundle/dist/linux-sandbox-2027.4.tar.gz
+sandbox-bundle/build.sh 2027.5                     # → sandbox-bundle/dist/linux-sandbox-2027.5.tar.gz
 # on the phone (or through the app's Sandbox screen → Install a bundle):
 messagentd -root <files>/opencode -sandbox-install <unpacked bundle dir>
 ```
