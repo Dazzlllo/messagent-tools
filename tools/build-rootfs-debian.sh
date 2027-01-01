@@ -158,11 +158,11 @@ EOF
 
 # No boot kernel or firmware belongs in a container rootfs.
 rm -rf "$ROOTFS"/boot/* "$ROOTFS/usr/lib/modules" "$ROOTFS/usr/lib/firmware"
-# Keep each package's copyright file; everything else under /usr/share/doc is documentation.
+# Keep each package's copyright file; everything else under /usr/share/doc is documentation. Remove deeper content
+# first so the remaining package-level entries can be deleted without -exec placeholders being parsed by the outer find.
 if [ -d "$ROOTFS/usr/share/doc" ]; then
-  find "$ROOTFS/usr/share/doc" -mindepth 1 -maxdepth 1 -type d -exec bash -c '
-    for d; do find "$d" -mindepth 1 -maxdepth 1 ! -name copyright -exec rm -rf {} +; done
-  ' bash {} +
+  find "$ROOTFS/usr/share/doc" -mindepth 3 -delete
+  find "$ROOTFS/usr/share/doc" -mindepth 2 -maxdepth 2 ! -name copyright -delete
 fi
 rm -rf "$ROOTFS/usr/share/man" "$ROOTFS/usr/share/info" "$ROOTFS/usr/share/locale" \
   "$ROOTFS/usr/share/i18n" "$ROOTFS/usr/share/gir-1.0" "$ROOTFS/var/cache/apt/archives"/*.deb \
@@ -171,11 +171,23 @@ rm -rf "$ROOTFS/usr/share/man" "$ROOTFS/usr/share/info" "$ROOTFS/usr/share/local
   "$ROOTFS/var/log/lastlog" "$ROOTFS/var/log/wtmp" "$ROOTFS/var/log/btmp"
 mkdir -p "$ROOTFS/var/cache/apt/archives/partial" "$ROOTFS/var/lib/apt/lists/partial"
 
-# proot/chroot has no netd; use a static resolver inside the guest.
+# proot/chroot has no netd; use a static resolver inside the guest. debootstrap copied the builder's hostname and
+# /etc/hosts; replace them so the image does not carry the CI host identity.
 rm -f "$ROOTFS/etc/resolv.conf"
 printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$ROOTFS/etc/resolv.conf"
+printf 'debian\n' > "$ROOTFS/etc/hostname"
+cat > "$ROOTFS/etc/hosts" <<'EOF'
+127.0.0.1 localhost
+::1 localhost ip6-localhost ip6-loopback
+EOF
+rm -f "$ROOTFS/etc/machine-id"
 
-mkdir -p "$ROOTFS/opt/node-runtime" "$ROOTFS/usr/local/bin" "$ROOTFS/root" "$ROOTFS/tmp" "$ROOTFS/dev/shm"
+# debootstrap creates static device nodes for its chroot. The app's proot and privileged launchers provide their own
+# /dev, so the image ships an empty one and the tar stays free of device entries the app cannot create.
+rm -rf "$ROOTFS/dev"/*
+mkdir -p "$ROOTFS/dev/shm" "$ROOTFS/dev/pts"
+
+mkdir -p "$ROOTFS/opt/node-runtime" "$ROOTFS/usr/local/bin" "$ROOTFS/root" "$ROOTFS/tmp"
 tar xzf "$NODE_TGZ" -C "$WORK/node"
 NODE_DIR="$(find "$WORK/node" -maxdepth 1 -mindepth 1 -type d -name 'node-v*-linux-arm64' | head -1)"
 [ -n "$NODE_DIR" ] || { echo "Node archive has no node-v*-linux-arm64 directory" >&2; exit 1; }
