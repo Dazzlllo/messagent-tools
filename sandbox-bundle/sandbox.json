@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "id": "linux-sandbox",
-  "version": "2026.12.2",
+  "version": "2027.2",
   "sha256": "",
   "command": [
     "${LIBDIR}/libproot.so",
@@ -21,6 +21,8 @@
     "${TOOLCHAIN}:/opt/node",
     "-b",
     "${WORKSPACE}:/workspace",
+    "-b",
+    "${HOMES}:/home",
     "-w",
     "/workspace",
     "/bin/sh",
@@ -53,7 +55,10 @@
     "SB_APP_UID": "${APP_UID}",
     "SB_APP_GID": "${APP_GID}",
     "SB_WORKSPACE": "${WORKSPACE}",
-    "SB_PROJECT": "/workspace"
+    "SB_PROJECT": "/workspace",
+    "SB_HOMES": "${HOMES}",
+    "SB_SANDBOX_MOUNTS": "1",
+    "SB_SANDBOX_TMP": "${SANDBOX_TMP}"
   },
-  "notes": "Linux userland MCP server: proot with a guest uid 0 while the host stays the app uid, chroot through su when root is granted. The server source travels in SB_SERVER_CODE, the host bundle is not mounted into the guest, the active toolchain (node) is bound at /opt/node, the host project workspace is bound at /workspace, and /dev/shm comes from the separate sandbox tmp tree."
+  "notes": "Linux userland MCP server: proot with a guest uid 0 while the host stays the app uid, chroot through su when root is granted. The server source travels in SB_SERVER_CODE, the host bundle is not mounted into the guest, the active toolchain (node) is bound at /opt/node, the host project workspace is bound at /workspace, the app-private homes store is bound at /home (one directory per conversation), and /dev/shm comes from the separate sandbox tmp tree."
 }

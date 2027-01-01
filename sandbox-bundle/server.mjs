@@ -82,7 +82,7 @@ const TOOLS = [
   },
   {
     name: 'sb_pkg',
-    description: 'distro packages: list | install | remove (pacman or apt)',
+    description: 'distro packages: list | install | remove (pacman install does a full upgrade; apt also supported)',
     inputSchema: {
       type: 'object',
       properties: {
@@ -238,16 +238,46 @@ function runProcess(program, argv, options, timeoutMs, defaultLimit, maxLimit) {
   });
 }
 
-function runCommand({ command, cwd, timeoutMs }) {
+const SESSION_HOME_ROOT = process.env.SB_HOME_ROOT || '/home';
+const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** The private HOME of the conversation that made this call, or '' when the runtime supplied no usable id. */
+function sessionHome(meta) {
+  const id = meta?.['ai.opencode/sessionID'];
+  if (typeof id !== 'string' || !SESSION_ID.test(id)) return '';
+  return `${SESSION_HOME_ROOT}/${id}`;
+}
+
+function sessionEnv(home) {
+  if (!home) return process.env;
+  return {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: `${home}/.config`,
+    XDG_CACHE_HOME: `${home}/.cache`,
+    XDG_DATA_HOME: `${home}/.local/share`,
+    XDG_STATE_HOME: `${home}/.local/state`,
+  };
+}
+
+async function ensureSessionHome(home) {
+  if (!home) return;
+  await mkdir(`${home}/.config`, { recursive: true, mode: 0o700 });
+  await mkdir(`${home}/.cache`, { recursive: true, mode: 0o700 });
+  await mkdir(`${home}/.local/share`, { recursive: true, mode: 0o700 });
+  await mkdir(`${home}/.local/state`, { recursive: true, mode: 0o700 });
+}
+
+function runCommand({ command, cwd, timeoutMs }, home) {
   return runProcess('/bin/bash', ['-lc', command], {
     cwd: cwd || process.env.SB_PROJECT || '/root',
-    env: { ...process.env, PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' },
+    env: { ...sessionEnv(home), PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' },
   }, timeoutMs, 120000, 30 * 60 * 1000);
 }
 
 /** Run an argv without a shell: package names are data, never syntax. */
-function runProgram(program, argv, timeoutMs) {
-  return runProcess(program, argv, { cwd: '/', env: process.env }, timeoutMs, 10 * 60 * 1000, 15 * 60 * 1000);
+function runProgram(program, argv, timeoutMs, home) {
+  return runProcess(program, argv, { cwd: '/', env: sessionEnv(home) }, timeoutMs, 10 * 60 * 1000, 15 * 60 * 1000);
 }
 
 /** Location of pacman's GnuPG home. The environment override exists so the stdio tests can watch the preflight without
@@ -261,7 +291,7 @@ const PACMAN_KEYRING_MARKER = `${PACMAN_KEYRING}/.messagent-populated`;
  * calls from repeating it. The marker is written only after both commands succeed, so an interrupted run retries.
  * Returns null when the keyring is usable, or a sentence plus the command output when setup failed.
  */
-async function ensurePacmanKeyring(timeoutMs) {
+async function ensurePacmanKeyring(timeoutMs, home) {
   try {
     await stat(PACMAN_KEYRING_MARKER);
     return null;
@@ -269,7 +299,7 @@ async function ensurePacmanKeyring(timeoutMs) {
     // Not initialized yet, or the marker is gone: run the idempotent setup.
   }
   for (const args of [['--init'], ['--populate', 'archlinuxarm']]) {
-    const r = await runProgram('pacman-key', args, timeoutMs);
+    const r = await runProgram('pacman-key', args, timeoutMs, home);
     if (r.code !== 0 || r.timedOut) {
       const body = [r.out, r.err].filter(Boolean).join('\n') || '(no output)';
       return `pacman-key ${args.join(' ')} failed (exit ${r.code}${r.timedOut ? ', timed out' : ''})\n${body}`;
@@ -284,12 +314,14 @@ async function ensurePacmanKeyring(timeoutMs) {
   return null;
 }
 
-async function callTool(name, args) {
+async function callTool(name, args, meta) {
+  const home = sessionHome(meta);
+  await ensureSessionHome(home);
   switch (name) {
     case 'sb_run': {
       if (typeof args?.command !== 'string' || args.command === '') return textResult('command must be a non-empty string', true);
       if (args.cwd !== undefined && typeof args.cwd !== 'string') return textResult('cwd must be a string', true);
-      const r = await runCommand(args);
+      const r = await runCommand(args, home);
       const parts = [];
       if (r.out) parts.push(r.out);
       if (r.err) parts.push(`[stderr]\n${r.err}`);
@@ -363,17 +395,30 @@ async function callTool(name, args) {
       }
       const argv = manager === 'pacman'
         ? action === 'list' ? ['-Q']
-          : action === 'install' ? ['-S', '--needed', '--noconfirm', ...names]
+          // Arch does not support partial upgrades. A pacman install is a full transaction so the
+          // package that needs a newer glibc and the whole base that supplies it move together.
+          : action === 'install' ? ['-Syu', '--needed', '--noconfirm', ...names]
             : ['-Rns', '--noconfirm', ...names]
         : action === 'list' ? ['-l']
           : action === 'install' ? ['install', '-y', ...names]
             : ['remove', '-y', ...names];
       const program = manager === 'pacman' ? 'pacman' : action === 'list' ? 'dpkg' : 'apt-get';
       if (manager === 'pacman' && action === 'install') {
-        const keyringProblem = await ensurePacmanKeyring(args?.timeoutMs);
+        const keyringProblem = await ensurePacmanKeyring(args?.timeoutMs, home);
         if (keyringProblem) return textResult(keyringProblem, true);
       }
-      const r = await runProgram(program, argv, args?.timeoutMs);
+      if (action === 'install' && manager === 'apt') {
+        // Debian stable does not have Arch's rolling partial-upgrade rule; sync apt before resolving an install.
+        const refresh = await runProgram('apt-get', ['update'], args?.timeoutMs, home);
+        if (refresh.code !== 0 || refresh.timedOut) {
+          const parts = [`refresh exit ${refresh.code}`];
+          if (refresh.out) parts.push(refresh.out);
+          if (refresh.err) parts.push(`[stderr]\n${refresh.err}`);
+          if (refresh.timedOut) parts.push('[timed out — the command was killed]');
+          return { content: [{ type: 'text', text: clamp(parts.join('\n')) }], isError: true };
+        }
+      }
+      const r = await runProgram(program, argv, args?.timeoutMs, home);
       const parts = [`exit ${r.code}`];
       if (r.out) parts.push(r.out);
       if (r.err) parts.push(`[stderr]\n${r.err}`);
@@ -388,7 +433,7 @@ async function callTool(name, args) {
         uid: typeof process.getuid === 'function' ? process.getuid() : null,
         cwd: process.cwd(),
         path: process.env.PATH,
-        home: process.env.HOME,
+        home: home || process.env.HOME,
       };
       return textResult(JSON.stringify(info, null, 2));
     }
@@ -424,7 +469,7 @@ async function handle(msg) {
     case 'tools/call': {
       const name = params?.name;
       try {
-        return reply(id, await callTool(name, params?.arguments || {}));
+        return reply(id, await callTool(name, params?.arguments || {}, params?._meta));
       } catch (e) {
         // A tool that throws is a tool result, not a protocol error: the model should see the message and retry.
         return reply(id, textResult(`${e && e.message ? e.message : String(e)}`, true));

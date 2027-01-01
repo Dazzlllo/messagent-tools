@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: sandbox bundle version (e.g. 2026.12)
+        description: sandbox bundle version (e.g. 2027.2)
         required: true
-        default: 2026.12.2
+        default: 2027.2
       publish:
         description: publish the bundle archive as a GitHub release asset
         type: boolean

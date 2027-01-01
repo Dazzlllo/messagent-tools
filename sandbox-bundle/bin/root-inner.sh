@@ -11,9 +11,10 @@
 # result is worse than missing pseudo-filesystems: the bind stays in the *global* table after the sandbox exits, so the
 # next rootfs install walks into a read-only `/sys` owned by root and fails with `permission denied`.
 #
-# So: default = no mounts (measured enough for `node`/`npm`: both run fine, `/proc` is simply empty). `SB_SANDBOX_MOUNTS=1`
-# turns them on, and then the trap below guarantees they are removed when this process ends, because the process that
-# made them is the process that cleans them up.
+# So: no mounts are made unless `SB_SANDBOX_MOUNTS=1` (the bundle manifest sets it; the root-launch fallback clears it
+# when no private namespace is available). The trap below removes every mount when this process ends, because the
+# process that made them is the process that cleans them up. Package-manager hooks need the pseudo-filesystems; the
+# bundle therefore opts in while the launcher guards the old-ROM case.
 #
 # # Files created here must remain usable by proot
 #
@@ -28,10 +29,18 @@ set -eu
 : "${SB_ROOTFS:?root-inner needs SB_ROOTFS}"
 : "${SB_SERVER_CODE:?root-inner needs SB_SERVER_CODE}"
 : "${SB_WORKSPACE:?root-inner needs SB_WORKSPACE}"
+: "${SB_HOMES:?root-inner needs SB_HOMES}"
 
 BIN=/system/bin
 WORKSPACE_MOUNT="${SB_ROOTFS}/workspace"
+HOMES_MOUNT="${SB_ROOTFS}/home"
+DEV_DIR="${SB_ROOTFS}/dev"
+PTS_MOUNT="${DEV_DIR}/pts"
+SHM_MOUNT="${DEV_DIR}/shm"
 mounts=0
+devtmpfs_mounted=0
+pts_mounted=0
+shm_mounted=0
 cleanup_done=0
 
 # A numeric identity only: an unknown placeholder from an older daemon must not reach chown as a string.
@@ -68,10 +77,19 @@ normalize_workspace() {
 
 unmount_all() {
   unmounted=0
+  "${BIN}/umount" "${HOMES_MOUNT}" 2>/dev/null || unmounted=1
   "${BIN}/umount" "${WORKSPACE_MOUNT}" 2>/dev/null || unmounted=1
   if [ "${mounts}" = "1" ]; then
+    if [ "${pts_mounted}" = "1" ]; then
+      "${BIN}/umount" "${PTS_MOUNT}" 2>/dev/null || unmounted=1
+    fi
+    if [ "${shm_mounted}" = "1" ]; then
+      "${BIN}/umount" "${SHM_MOUNT}" 2>/dev/null || unmounted=1
+    fi
+    if [ "${devtmpfs_mounted}" = "1" ]; then
+      "${BIN}/umount" "${DEV_DIR}" 2>/dev/null || unmounted=1
+    fi
     "${BIN}/umount" "${SB_ROOTFS}/sys" 2>/dev/null || unmounted=1
-    "${BIN}/umount" "${SB_ROOTFS}/dev" 2>/dev/null || unmounted=1
     "${BIN}/umount" "${SB_ROOTFS}/proc" 2>/dev/null || unmounted=1
   fi
   return "${unmounted}"
@@ -86,23 +104,54 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-mkdir -p "${WORKSPACE_MOUNT}" "${SB_ROOTFS}/dev/shm"
+mkdir -p "${WORKSPACE_MOUNT}" "${SB_HOMES}" "${HOMES_MOUNT}" "${DEV_DIR}/pts" "${SHM_MOUNT}"
 normalize_rootfs
 normalize_workspace
 
 if [ "${SB_SANDBOX_MOUNTS:-0}" = "1" ]; then
   mounts=1
-  mkdir -p "${SB_ROOTFS}/proc" "${SB_ROOTFS}/dev" "${SB_ROOTFS}/sys"
+  mkdir -p "${SB_ROOTFS}/proc" "${DEV_DIR}" "${SB_ROOTFS}/sys" "${PTS_MOUNT}" "${SHM_MOUNT}"
   "${BIN}/mount" -t proc proc "${SB_ROOTFS}/proc" 2>/dev/null || true
-  "${BIN}/mount" --bind /dev "${SB_ROOTFS}/dev" 2>/dev/null || true
   "${BIN}/mount" --bind /sys "${SB_ROOTFS}/sys" 2>/dev/null || true
+  # Android has no /dev/shm, and a whole-/dev bind would hide the rootfs's private directory. Give the guest a
+  # private tmpfs /dev with only the nodes a chroot needs; the tmpfs and the private /dev/shm disappear on unmount.
+  if "${BIN}/mount" -t tmpfs tmpfs "${DEV_DIR}" 2>/dev/null; then
+    devtmpfs_mounted=1
+    mkdir -p "${PTS_MOUNT}" "${SHM_MOUNT}"
+    for spec in 'null c 1 3 666' 'zero c 1 5 666' 'full c 1 7 666' \
+                'random c 1 8 666' 'urandom c 1 9 666' 'tty c 5 0 666' 'console c 5 1 600'; do
+      set -- ${spec}
+      "${BIN}/mknod" "${DEV_DIR}/$1" "$2" "$3" "$4" 2>/dev/null || true
+      "${BIN}/chmod" "$5" "${DEV_DIR}/$1" 2>/dev/null || true
+    done
+    if [ -d /dev/pts ]; then
+      if "${BIN}/mount" --bind /dev/pts "${PTS_MOUNT}" 2>/dev/null; then
+        pts_mounted=1
+      fi
+    fi
+    ln -sf /proc/self/fd "${DEV_DIR}/fd" 2>/dev/null || true
+    ln -sf /proc/self/fd/0 "${DEV_DIR}/stdin" 2>/dev/null || true
+    ln -sf /proc/self/fd/1 "${DEV_DIR}/stdout" 2>/dev/null || true
+    ln -sf /proc/self/fd/2 "${DEV_DIR}/stderr" 2>/dev/null || true
+    ln -sf pts/ptmx "${DEV_DIR}/ptmx" 2>/dev/null || true
+    if [ -n "${SB_SANDBOX_TMP:-}" ]; then
+      mkdir -p "${SB_SANDBOX_TMP}/shm"
+      if "${BIN}/mount" --bind "${SB_SANDBOX_TMP}/shm" "${SHM_MOUNT}" 2>/dev/null; then
+        shm_mounted=1
+      fi
+    fi
+  fi
 fi
 
-# The workspace bind is the one project folder shared with the host; HOME, the runtime database and the host bundle
-# remain outside the guest. The MCP server source arrives in SB_SERVER_CODE, so the guest never reads or writes a
-# host launch file.
+# The workspace and the homes store are the only host trees shared with the guest; the runtime database and the host
+# bundle remain outside. The MCP server source arrives in SB_SERVER_CODE, so the guest never reads or writes a host
+# launch file.
 if ! "${BIN}/mount" --bind "${SB_WORKSPACE}" "${WORKSPACE_MOUNT}"; then
   echo "root-inner: could not bind the workspace into ${WORKSPACE_MOUNT}" >&2
+  exit 1
+fi
+if ! "${BIN}/mount" --bind "${SB_HOMES}" "${HOMES_MOUNT}"; then
+  echo "root-inner: could not bind the homes store into ${HOMES_MOUNT}" >&2
   exit 1
 fi
 
@@ -116,6 +165,13 @@ export SB_SERVER_CODE
 # guest its working directory without moving this process onto a mount that cleanup must unmount.
 code=0
 ( cd "${WORKSPACE_MOUNT}" && "${BIN}/chroot" "${SB_ROOTFS}" /bin/sh -c 'exec /usr/local/bin/node --input-type=module -e "$SB_SERVER_CODE"' ) || code=$?
+
+# The proot backend uses --kill-on-exit; chroot has no equivalent. A package keyring initialization can leave a
+# pacman-key gpg-agent behind, so stop the one rooted at pacman's keyring before tearing down /proc and /dev.
+# Other agents (for example a user's ~/.gnupg) are not touched.
+if [ -x "${SB_ROOTFS}/usr/bin/gpgconf" ]; then
+  "${BIN}/chroot" "${SB_ROOTFS}" /usr/bin/env -i     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin     HOME=/root LANG=C.UTF-8 TERM=dumb     /usr/bin/gpgconf --homedir /etc/pacman.d/gnupg --kill gpg-agent >/dev/null 2>&1 || true
+fi
 
 # A recursive chown/restorecon must never walk into a still-mounted /proc, /dev or /sys. Normalize only after every
 # mount this process created is gone; if one cannot be removed, leave the tree untouched and say so.

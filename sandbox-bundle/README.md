@@ -7,7 +7,7 @@ when the phone has no root, through `chroot` (via `su`) when it does.
 sandbox.json          manifest (schema 2): two argv, the env, the payload hash (written by tools/pack-sandbox.sh)
 server.mjs            the MCP server itself: sb_run / sb_read / sb_write / sb_ls / sb_pkg / sb_info
 bin/root-launch.sh    privileged entry: private mount namespace
-bin/root-inner.sh     binds the workspace and /dev /proc /sys, then chroots; the host bundle is not mounted
+bin/root-inner.sh     prepares a private /dev and mounts /proc /sys, then chroots; the host bundle is not mounted
 build.sh              packs dist/linux-sandbox-<version>.tar.gz
 server.test.mjs       stdio behavior tests (not packed)
 ```
@@ -17,12 +17,16 @@ server.test.mjs       stdio behavior tests (not packed)
 | backend | argv | needs |
 |---|---|---|
 | `root` | `${SU} -c "exec /system/bin/sh ${BUNDLE}/bin/root-launch.sh"` | a granted `su` (magisk / KernelSU / APatch) |
-| `userland` | `${LIBDIR}/libproot.so -r ${ROOTFS} -0 -b /dev -b ${SANDBOX_TMP}/shm:/dev/shm -b /proc -b /sys -b ${WORKSPACE}:/workspace -w /workspace … node --input-type=module -e "$SB_SERVER_CODE"` | nothing — proot ships in the app's `jniLibs` |
+| `userland` | `${LIBDIR}/libproot.so -r ${ROOTFS} -0 -b /dev -b ${SANDBOX_TMP}/shm:/dev/shm -b /proc -b /sys -b ${WORKSPACE}:/workspace -b ${HOMES}:/home -w /workspace … node --input-type=module -e "$SB_SERVER_CODE"` | nothing — proot ships in the app's `jniLibs` |
 
 The daemon picks: `rootCommand` when `-sandbox-root` found a remembered grant, otherwise `command`. proot runs with
 fake uid 0 (`-0`) and `--kill-on-exit` while the host stays the app uid, so `sb_pkg` can pass a package manager's
-root check without adding capabilities. The first `sb_pkg` install initializes pacman's missing keyring before it runs
-pacman. `/dev/shm` is a bind of the separate sandbox scratch tree (`${SANDBOX_TMP}/shm`) and `TMPDIR` points at the guest's `/tmp`. POSIX named
+root check without adding capabilities. The first `sb_pkg` install initializes pacman's missing keyring and runs a full
+`pacman -Syu` transaction with the requested targets; it never performs an unsupported Arch partial upgrade. Apt installs
+refresh with `apt-get update` first. `/dev/shm` is a bind of
+the separate sandbox scratch tree (`${SANDBOX_TMP}/shm`) and `TMPDIR` points at the guest's `/tmp`. The chroot launcher
+opts into a private tmpfs `/dev` (device nodes plus `/dev/pts`), `/proc`, `/sys` (`SB_SANDBOX_MOUNTS=1`), binds the same
+private `/dev/shm`, cleans pacman's gpg-agent at exit, and disables mounts if the ROM has no `unshare`. POSIX named
 semaphores remain unavailable through proot because glibc publishes them with `link()`, which Android's SELinux policy
 denies for an app on its own data files; Python's multiprocessing locks, queues and pools depend on them and fail in
 this backend. POSIX shared memory without named semaphores works. The privileged launcher chowns and `restorecon`s the
@@ -33,15 +37,17 @@ Measured on the development phone (3000 `statSync`, same tree): proot **1.13 s**
 
 `${BUNDLE}` this directory · `${SANDBOX_TMP}` the writable proot scratch tree outside the bundle · `${ROOTFS}` the active root filesystem · `${LIBDIR}` the app's `nativeLibraryDir` ·
 `${LIBALIAS}` `<root>/sandbox/lib` (the `libtalloc.so.2` alias an APK cannot ship) · `${SU}` the trusted `su` binary ·
-`${APP_UID}` and `${APP_GID}` the app's numeric identity, used by the privileged launcher to normalize the rootfs. `${WORKSPACE}` the host project folder bound at `/workspace` and used as the server's default cwd.
+`${APP_UID}` and `${APP_GID}` the app's numeric identity, used by the privileged launcher to normalize the rootfs. `${WORKSPACE}` the host project folder bound at `/workspace` and used as the server's default cwd. `${HOMES}` the app-private homes store bound at `/home`; the server gives each conversation its own directory there.
 They are expanded in `command`, `rootCommand` **and** in every `env` value. The daemon replaces `${SERVER_CODE}` with
 the installed `server.mjs` text; that text is data in the environment, not a guest-visible file. The guest never mounts
-`${BUNDLE}`.
+`${BUNDLE}`. The homes store is outside the rootfs and is kept across rootfs replacement or removal; the daemon deletes
+one conversation's directory when the app permanently deletes that conversation, using the root helper when a chroot
+guest left root-owned files.
 
 ## Build and install
 
 ```sh
-sandbox-bundle/build.sh 2026.12.2                   # → sandbox-bundle/dist/linux-sandbox-2026.12.2.tar.gz
+sandbox-bundle/build.sh 2027.2                     # → sandbox-bundle/dist/linux-sandbox-2027.2.tar.gz
 # on the phone (or through the app's Sandbox screen → Install a bundle):
 messagentd -root <files>/opencode -sandbox-install <unpacked bundle dir>
 ```

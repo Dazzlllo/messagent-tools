@@ -133,6 +133,54 @@ test('sb_read does not report a text file as binary when the cap splits a charac
   await client.close();
 });
 
+test('the request session id selects a private HOME and XDG dirs, and arguments cannot spoof it', async (t) => {
+  const base = await mkdtemp(path.join(tmpdir(), 'sb-home-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const homes = path.join(base, 'homes');
+  const shared = path.join(base, 'shared');
+  const env = { ...process.env, SB_HOME_ROOT: homes, SB_PROJECT: base, HOME: shared };
+  const client = startClient(t, env);
+  await client.request('initialize', { protocolVersion: '2024-11-05', capabilities: {} });
+  client.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+
+  const command = 'printf "%s\\n%s\\n%s\\n%s\\n%s\\n" "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"';
+  const first = await client.request('tools/call', {
+    name: 'sb_run',
+    arguments: { command, __messagent_session: 'spoofed' },
+    _meta: { 'ai.opencode/sessionID': 'ses_first' },
+  });
+  assert.equal(first.result.isError, false);
+  const lines = first.result.content[0].text.split('\n');
+  assert.equal(lines[1], path.join(homes, 'ses_first'));
+  assert.equal(lines[2], path.join(homes, 'ses_first', '.config'));
+  assert.equal(lines[3], path.join(homes, 'ses_first', '.cache'));
+  assert.equal(lines[4], path.join(homes, 'ses_first', '.local', 'share'));
+  assert.equal(lines[5], path.join(homes, 'ses_first', '.local', 'state'));
+  assert.equal((await stat(path.join(homes, 'ses_first', '.config'))).isDirectory(), true);
+
+  const second = await client.request('tools/call', {
+    name: 'sb_run',
+    arguments: { command: 'printf "%s" "$HOME"' },
+    _meta: { 'ai.opencode/sessionID': 'ses_second' },
+  });
+  assert.equal(second.result.content[0].text.split('\n')[1], path.join(homes, 'ses_second'));
+
+  const fallback = await client.request('tools/call', {
+    name: 'sb_run',
+    arguments: { command: 'printf "%s" "$HOME"' },
+  });
+  assert.equal(fallback.result.content[0].text.split('\n')[1], shared);
+
+  const invalid = await client.request('tools/call', {
+    name: 'sb_run',
+    arguments: { command: 'printf "%s" "$HOME"' },
+    _meta: { 'ai.opencode/sessionID': '../escape' },
+  });
+  assert.equal(invalid.result.content[0].text.split('\n')[1], shared);
+  await assert.rejects(stat(path.join(homes, '..', 'escape')));
+  await client.close();
+});
+
 test('sb_run clamps long output by UTF-8 bytes without splitting characters', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'sb-run-utf8-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -169,7 +217,7 @@ test('sb_pkg clamps package-manager output by UTF-8 bytes', async (t) => {
   await client.close();
 });
 
-test('sb_pkg initializes a missing pacman keyring once before an install', async (t) => {
+test('sb_pkg initializes a missing pacman keyring once and installs with a full upgrade', async (t) => {
   const bin = await mkdtemp(path.join(tmpdir(), 'sb-pkg-keyring-'));
   t.after(() => rm(bin, { recursive: true, force: true }));
   const keyring = path.join(bin, 'keyring');
@@ -186,8 +234,25 @@ test('sb_pkg initializes a missing pacman keyring once before an install', async
     assert.equal(reply.result.isError, false);
   }
   assert.equal((await readFile(log, 'utf8')).trim().split('\n').join('|'),
-    'pacman-key --init|pacman-key --populate archlinuxarm|pacman -S --needed --noconfirm tree|pacman -S --needed --noconfirm tree');
+    'pacman-key --init|pacman-key --populate archlinuxarm|pacman -Syu --needed --noconfirm tree|pacman -Syu --needed --noconfirm tree');
   await stat(path.join(keyring, '.messagent-populated'));
+  await client.close();
+});
+
+test('sb_pkg refreshes the apt database before an install', async (t) => {
+  const bin = await mkdtemp(path.join(tmpdir(), 'sb-pkg-apt-'));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  const log = path.join(bin, 'calls');
+  await writeFile(path.join(bin, 'apt-get'), `#!/bin/bash\nprintf 'apt-get %s\\n' \"$*\" >> '${log}'\nexit 0\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH || ''}` };
+  const client = startClient(t, env);
+  const reply = await client.request('tools/call', {
+    name: 'sb_pkg',
+    arguments: { manager: 'apt', action: 'install', names: ['git'] },
+  });
+  assert.equal(reply.result.isError, false);
+  assert.equal((await readFile(log, 'utf8')).trim().split('\n').join('|'),
+    'apt-get update|apt-get install -y git');
   await client.close();
 });
 
@@ -255,11 +320,16 @@ test('the bundle manifest carries the proot compatibility settings', async () =>
     && manifest.command[index + 1] === '${SANDBOX_TMP}/shm:/dev/shm'), 'the guest must get a private /dev/shm');
   assert.ok(manifest.command.some((arg, index) => arg === '-b'
     && manifest.command[index + 1] === '${WORKSPACE}:/workspace'), 'the guest must get the host project folder');
+  assert.ok(manifest.command.some((arg, index) => arg === '-b'
+    && manifest.command[index + 1] === '${HOMES}:/home'), 'the guest must get the app-private homes store');
   assert.ok(!manifest.command.some((arg) => arg.includes('${BUNDLE}')),
     'the host bundle must not be visible in the guest');
   assert.equal(manifest.env.SB_SERVER_CODE, '${SERVER_CODE}');
   assert.equal(manifest.env.SB_WORKSPACE, '${WORKSPACE}');
+  assert.equal(manifest.env.SB_HOMES, '${HOMES}');
   assert.equal(manifest.env.SB_PROJECT, '/workspace');
+  assert.equal(manifest.env.SB_SANDBOX_MOUNTS, '1');
+  assert.equal(manifest.env.SB_SANDBOX_TMP, '${SANDBOX_TMP}');
   assert.equal(manifest.env.PROOT_TMP_DIR, '${SANDBOX_TMP}');
   assert.equal(manifest.env.TMPDIR, '/tmp');
   assert.equal(manifest.env.SB_APP_UID, '${APP_UID}');
@@ -270,6 +340,12 @@ test('the bundle manifest carries the proot compatibility settings', async () =>
   assert.match(server, /delete process\.env\.SB_SERVER_CODE/);
 });
 
+test('the privileged launcher disables mounts when unshare is unavailable', async () => {
+  const script = await readFile(new URL('./bin/root-launch.sh', import.meta.url), 'utf8');
+  assert.match(script, /if \[ -x \/system\/bin\/unshare \]/);
+  assert.match(script, /export SB_SANDBOX_MOUNTS=0/);
+});
+
 test('the privileged launcher normalizes files before and after the guest', async () => {
   const script = await readFile(new URL('./bin/root-inner.sh', import.meta.url), 'utf8');
   assert.match(script, /chown" -hR/);
@@ -278,6 +354,11 @@ test('the privileged launcher normalizes files before and after the guest', asyn
   assert.match(script, /normalize_rootfs\nnormalize_workspace\n\nif \[ "\$\{SB_SANDBOX_MOUNTS/);
   assert.match(script, /SB_WORKSPACE/);
   assert.match(script, /mount.*--bind.*SB_WORKSPACE/);
+  assert.match(script, /mount.*--bind.*SB_HOMES/);
+  assert.match(script, /mount.*--bind.*SB_SANDBOX_TMP.*SHM_MOUNT/);
+  assert.match(script, /mount.*-t tmpfs tmpfs.*DEV_DIR/);
+  assert.match(script, /mknod.*DEV_DIR/);
+  assert.match(script, /gpgconf --homedir \/etc\/pacman\.d\/gnupg --kill gpg-agent/);
   assert.doesNotMatch(script, /mount.*--bind.*SB_BUNDLE/, 'the host bundle must not be mounted into the guest');
   assert.match(script, /chroot.*SB_SERVER_CODE/);
 });
