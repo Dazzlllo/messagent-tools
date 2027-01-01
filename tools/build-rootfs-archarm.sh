@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Build an Arch Linux ARM aarch64 rootfs with the current Node official Linux/arm64 build embedded
 # at /opt/node-runtime and exposed at /usr/local/bin/{node,npm,npx}. No root/chroot/pacman is needed.
+# A glibc aarch64 cross compiler is required for the guest statx mount-id shim; set MNTID_CC when it is not
+# on PATH (the CI installs gcc-aarch64-linux-gnu).
 #
 #   usage: tools/build-rootfs-archarm.sh --version <ver> [--node-version <ver>] [--out DIR] [--work DIR]
 set -euo pipefail
@@ -27,6 +29,12 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$VERSION" ] || { echo "--version is required" >&2; exit 2; }
 case "$VERSION" in */*|*' '*) echo "invalid version: $VERSION" >&2; exit 2 ;; esac
+MNTID_CC="${MNTID_CC:-aarch64-linux-gnu-gcc}"
+command -v "$MNTID_CC" >/dev/null 2>&1 || {
+  echo "rootfs: aarch64 glibc cross compiler not found: $MNTID_CC" >&2
+  echo "rootfs: install gcc-aarch64-linux-gnu or set MNTID_CC" >&2
+  exit 2
+}
 
 mkdir -p "$WORK" "$OUT"
 SUMS="$WORK/SHASUMS256.txt"
@@ -91,6 +99,12 @@ fi
 echo "$NODE_SHA  $NODE_TGZ" | sha256sum -c -
 
 ROOTFS="$WORK/rootfs"
+# A previous build leaves directories exactly as the upstream tar stored them, including read-only
+# ca-certificates directories. Make the tree writable before replacing it; otherwise a second build
+# fails in `rm -rf` instead of rebuilding.
+if [ -d "$ROOTFS" ]; then
+  chmod -R u+rwX "$ROOTFS" 2>/dev/null || true
+fi
 rm -rf "$ROOTFS" "$WORK/node"
 mkdir -p "$ROOTFS" "$WORK/node"
 # --delay-directory-restore keeps read-only directories (e.g. ca-certificates/extracted) from blocking later files.
@@ -105,13 +119,13 @@ rm -rf \
   "$ROOTFS/boot" "$ROOTFS/usr/lib/modules" "$ROOTFS/usr/lib/firmware" \
   "$ROOTFS/usr/share/doc" "$ROOTFS/usr/share/man" "$ROOTFS/usr/share/info" \
   "$ROOTFS/usr/share/locale" "$ROOTFS/usr/share/i18n" "$ROOTFS/usr/share/vim" \
-  "$ROOTFS/usr/share/gir-1.0" "$ROOTFS/usr/lib/systemd" "$ROOTFS/usr/lib/udev" \
+  "$ROOTFS/usr/share/gir-1.0" "$ROOTFS/usr/lib/udev" \
   "$ROOTFS/usr/lib/security" "$ROOTFS/usr/lib/xtables" "$ROOTFS/usr/share/hwdata"
 rm -rf "$ROOTFS/var/cache/pacman/pkg"/* 2>/dev/null || true
 find "$ROOTFS/usr/lib" -name '*.a' -delete 2>/dev/null || true
 
 mkdir -p "$ROOTFS/opt/node-runtime" "$ROOTFS/opt/node" "$ROOTFS/usr/local/bin" \
-         "$ROOTFS/root" "$ROOTFS/tmp" "$ROOTFS/var/cache/pacman/pkg" "$ROOTFS/var/lib/pacman"
+         "$ROOTFS/root" "$ROOTFS/tmp" "$ROOTFS/dev/shm" "$ROOTFS/var/cache/pacman/pkg" "$ROOTFS/var/lib/pacman"
 cp -a "$NODE_DIR"/. "$ROOTFS/opt/node-runtime/"
 rm -f "$ROOTFS/usr/local/bin/node" "$ROOTFS/usr/local/bin/npm" "$ROOTFS/usr/local/bin/npx" "$ROOTFS/usr/local/bin/corepack"
 ln -s /opt/node-runtime/bin/node "$ROOTFS/usr/local/bin/node"
@@ -121,10 +135,20 @@ if [ -x "$ROOTFS/opt/node-runtime/bin/corepack" ]; then
   ln -s /opt/node-runtime/bin/corepack "$ROOTFS/usr/local/bin/corepack"
 fi
 
+# systemd 256+ chases paths with statx() mount ids. Android kernels before 5.8 do not provide that field,
+# and proot has no name_to_handle_at fallback, so sysusers/tmpfiles fail with EUNATCH on those devices.
+# The guest shim fills the requested mount id from the filesystem device number; it is a no-op where the
+# kernel already supplies one. It is intentionally a rootfs file rather than a daemon/host change because
+# both the proot and chroot backends need it.
+MNTID_SRC="$ROOT/tools/messagent-mntid.c"
+MNTID_SO="$ROOTFS/usr/lib/libmessagent-mntid.so"
+"$MNTID_CC" -shared -fPIC -O2 -Wall -Wextra -Werror -o "$MNTID_SO" "$MNTID_SRC"
+printf '/usr/lib/libmessagent-mntid.so\n' > "$ROOTFS/etc/ld.so.preload"
+
 # Roll through the container safely: keep glibc/kernel/systemd ABI pinned and stop updates from re-extracting trimmed
-# docs/locales. DisableSandbox and CheckSpace are proot compatibility settings (pacman has no Landlock and cannot
-# resolve cachedir mount points under proot's /proc). HoldPkg already defaults to "pacman glibc" upstream and is left
-# untouched; mirrorlist is also left as the distribution ships it.
+# docs/locales/firmware/kernel files. DisableSandbox and CheckSpace are proot compatibility settings (pacman has no
+# Landlock and cannot resolve cachedir mount points under proot's /proc). HoldPkg already defaults to "pacman glibc"
+# upstream and is left untouched; mirrorlist is also left as the distribution ships it.
 python3 - "$ROOTFS/etc/pacman.conf" <<'PACMANCFG'
 import sys
 path = sys.argv[1]
@@ -133,8 +157,8 @@ drop = ("IgnorePkg", "NoExtract", "DisableSandbox", "CheckSpace", "#CheckSpace")
 insert = [
     "DisableSandbox",
     "#CheckSpace   # proot cannot resolve cachedir mount points from /proc",
-    "IgnorePkg = glibc linux-aarch64 linux-api-headers systemd systemd-libs",
-    "NoExtract = usr/share/man/* usr/share/doc/* usr/share/locale/* usr/share/info/* usr/share/i18n/*",
+    "IgnorePkg = glibc linux-aarch64 linux-api-headers systemd systemd-libs systemd-resolvconf systemd-sysvcompat linux-firmware*",
+    "NoExtract = usr/share/man/* usr/share/doc/* usr/share/locale/* usr/share/info/* usr/share/i18n/* usr/lib/firmware/* usr/lib/modules/* boot/*",
 ]
 out = []
 for line in lines:

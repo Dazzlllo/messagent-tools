@@ -23,7 +23,7 @@ webhook starts a build.
 |---|---|---|
 | `runtime-android` | `opencode_tag` (default `v2.5.1`), `bun_version` (default `1.4.5`), `ripgrep_version` (default `15.1.0`), `publish` | builds the bionic runtime, compiles the pinned ripgrep as `bin/rg`, verifies the Android ELF interpreter, and packs `runtime-<ver>.tar.gz`; `publish=true` uploads it to the release `runtime-v<ver>` |
 | `sandbox-bundle` | `version` (default `2026.12`), `publish` | packs `linux-sandbox-<ver>.tar.gz` from `sandbox-bundle/`; `publish=true` uploads it to the release `sandbox-<ver>` |
-| `rootfs-archarm` | `version`, `node_version`, `upstream_fingerprint`, `publish` | downloads Arch Linux ARM aarch64 latest + official Node linux-arm64, prunes docs/firmware, packs `rootfs-archarm-<ver>.tar.gz`; `publish=true` uploads it to the release `rootfs-archarm-<ver>` |
+| `rootfs-archarm` | `version`, `node_version`, `upstream_fingerprint`, `publish` | downloads Arch Linux ARM aarch64 latest + official Node linux-arm64, prunes docs/firmware, installs the guest statx mount-id shim, packs `rootfs-archarm-<ver>.tar.gz`; `publish=true` uploads it to the release `rootfs-archarm-<ver>` |
 | `upstream-watchdog` | scheduled hourly at minute 23 UTC | checks opencode's latest release (builds runtime if its release asset is absent), Node latest (rootfs rebuilds on the next hourly check when the Node version changes) and Arch Linux ARM latest (rootfs rebuilds after a full month only when the upstream fingerprint changes), then calls the relevant reusable build workflow |
 
 When `publish` is false the archive is available as a GitHub Actions artifact for 14 days.
@@ -55,10 +55,17 @@ several builds made on the same day, which the app's version comparison relies o
 reports as a newer rootfs instead of tying with the installed build.
 
 The rootfs keeps upstream's mirrorlist and HoldPkg untouched. For pure-proot use it disables pacman's sandbox and
-CheckSpace checks, pins `glibc linux-aarch64 linux-api-headers systemd systemd-libs` via `IgnorePkg`, and prevents
-updates from re-extracting trimmed docs/locales via `NoExtract`. Headers and shared libraries are kept so development
-tooling and rolling updates remain usable. Node is placed at `/opt/node-runtime` with `/usr/local/bin` links, and
+CheckSpace checks, pins `glibc linux-aarch64 linux-api-headers systemd systemd-libs systemd-resolvconf
+systemd-sysvcompat linux-firmware*` via `IgnorePkg`, and prevents updates from re-extracting trimmed
+docs/locales/firmware/kernel files via `NoExtract`. Headers and shared libraries are kept so development tooling
+remains usable; `/usr/lib/systemd` is retained because its shared library is needed by the package manager's
+systemd-sysusers and systemd-tmpfiles hooks. Node is placed at `/opt/node-runtime` with `/usr/local/bin` links, and
 `/etc/resolv.conf` is static because proot has no systemd-resolved.
+
+The rootfs also ships `/usr/lib/libmessagent-mntid.so` in `/etc/ld.so.preload`. Android kernels before 5.8 (and
+proot's missing name_to_handle_at) leave systemd 256+'s statx-based path chasing without a mount id; the shim fills
+that field from the device number. It is a no-op on newer kernels. The build needs an aarch64 glibc cross compiler
+(`MNTID_CC`, default `aarch64-linux-gnu-gcc`); the GitHub workflow installs `gcc-aarch64-linux-gnu`.
 
 `upstream-watchdog` can be run manually with `workflow_dispatch`. Rootfs rebuilds have two triggers:
 
@@ -74,7 +81,8 @@ the latest non-prerelease release tag and skips when `runtime-v<tag>` already ha
 The runtime build needs `git`, `python3`, `tar`, `sha256sum`, and the pinned `bun` version (the
 workflow installs it). The bundle build and its MCP server tests need `node`. The rootfs build needs
 `gpg`: it pins the Arch Linux ARM signing fingerprint and verifies both the upstream tarball signature
-and Node's published SHA-256 before unpacking either.
+and Node's published SHA-256 before unpacking either. It also needs an aarch64 glibc cross compiler for the
+mount-id shim (`MNTID_CC`; the workflow installs `gcc-aarch64-linux-gnu`).
 
 The watchdog retries transient transport failures. Its Arch Linux ARM metadata check tries both official
 redirectors before failing, so one unreachable GeoIP mirror does not discard an hourly run.

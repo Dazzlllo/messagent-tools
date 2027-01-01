@@ -38,6 +38,9 @@ Root filesystem archive (`rootfs-archarm-*.tar.gz`)
 - **Node.js** — MIT for Node.js, together with the third-party licences recorded in Node's
   `LICENSE`. The official linux-arm64 release used by the build keeps that file at
   `/opt/node-runtime/LICENSE`. Source: <https://github.com/nodejs/node>.
+- **Messagent mount-id shim** — AGPL-3.0-only. `libmessagent-mntid.so` is built from
+  `tools/messagent-mntid.c` in this repository and preloaded by the rootfs; it is not an upstream
+  component.
 
 Sandbox bundle (`linux-sandbox-*.tar.gz`)
 ------------------------------------------

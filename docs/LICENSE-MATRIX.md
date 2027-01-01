@@ -21,6 +21,7 @@ their own licences. They are not relicensed by this project.
 | `rg-*-arm64-android` | ripgrep | Unlicense OR MIT | <https://github.com/BurntSushi/ripgrep> |
 | `rootfs-archarm-*.tar.gz` | Arch Linux ARM packages | per package | <https://archlinuxarm.org> and the Arch Linux package sources |
 | `rootfs-archarm-*.tar.gz` | Node.js | MIT plus the third-party licences in Node's `LICENSE` | <https://github.com/nodejs/node> |
+| `rootfs-archarm-*.tar.gz` | Messagent mount-id shim | AGPL-3.0-only | `tools/messagent-mntid.c` in this repository |
 | `linux-sandbox-*.tar.gz` | project code | AGPL-3.0-only | this repository |
 
 Build tools, shell dependencies, Rust, the Android NDK and GitHub Actions are not published in the
@@ -28,10 +29,11 @@ artifacts.
 
 ## Root filesystem
 
-The rootfs is an aggregate of Arch Linux ARM packages with the official Node.js linux-arm64 release
-and build-time configuration changes. It is not a single licensed work. The build removes
-documentation and locales but keeps `/usr/share/licenses`; package metadata remains in the pacman
-database. Node's upstream `LICENSE` is kept at `/opt/node-runtime/LICENSE`.
+The rootfs is an aggregate of Arch Linux ARM packages with the official Node.js linux-arm64 release,
+the project's mount-id shim (`tools/messagent-mntid.c`) and build-time configuration changes. It is
+not a single licensed work. The build removes documentation and locales but keeps
+`/usr/share/licenses`; package metadata remains in the pacman database. Node's upstream `LICENSE` is
+kept at `/opt/node-runtime/LICENSE`.
 
 The rootfs and the runtime are installed separately from the phone app. Their upstream licences
 continue to apply to the parts they contain.

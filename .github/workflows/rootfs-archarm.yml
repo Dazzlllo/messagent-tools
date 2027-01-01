@@ -50,6 +50,11 @@ jobs:
       - name: Check licence evidence
         run: node tools/licence-guard.mjs
 
+      - name: Install aarch64 glibc cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+
       - name: Build the rootfs
         env:
           VERSION: ${{ inputs.version }}
@@ -72,6 +77,8 @@ jobs:
           grep -qx './etc/os-release' <<<"$TOC"
           grep -q '^./usr/local/bin/node$' <<<"$TOC"
           grep -q '^./opt/node-runtime/bin/node$' <<<"$TOC"
+          grep -qx './usr/lib/libmessagent-mntid.so' <<<"$TOC"
+          test "$(tar -xOf "$ART" ./etc/ld.so.preload)" = '/usr/lib/libmessagent-mntid.so'
           sha256sum "$ART"
           echo "artifact=$ART" >> "$GITHUB_OUTPUT"
 
