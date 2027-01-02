@@ -495,6 +495,59 @@ test('a background sb_run returns a job that wait and output can collect', async
   await client.close();
 });
 
+test('a background job exposes status/output files and wait marks it consumed', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-job-files-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const homes = path.join(dir, 'homes');
+  const client = startClient(t, { ...process.env, SB_HOME_ROOT: homes });
+  const session = 'ses_job_files';
+  const meta = { 'ai.opencode/sessionID': session };
+  const started = await client.request('tools/call', {
+    name: 'sb_run',
+    arguments: { command: 'printf file-output; sleep 0.3', cwd: dir, background: true },
+    _meta: meta,
+  });
+  const info = JSON.parse(started.result.content[0].text);
+  const jobsDir = path.join(homes, session, '.messagent', 'jobs');
+  const statusFile = path.join(jobsDir, `${info.jobID}.json`);
+  const initial = JSON.parse(await readFile(statusFile, 'utf8'));
+  assert.equal(initial.status, 'running');
+  assert.equal(initial.consumed, false);
+  const waited = await client.request('tools/call', {
+    name: 'sb_job', arguments: { action: 'wait', jobID: info.jobID, waitMs: 3000 }, _meta: meta,
+  });
+  assert.equal(JSON.parse(waited.result.content[0].text).status, 'completed');
+  const after = JSON.parse(await readFile(statusFile, 'utf8'));
+  assert.equal(after.status, 'completed');
+  assert.equal(after.consumed, true);
+  assert.match(await readFile(path.join(jobsDir, `${info.jobID}.out`), 'utf8'), /file-output/);
+  await client.close();
+});
+
+test('the app control file kills a job and marks it consumed', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-job-control-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const homes = path.join(dir, 'homes');
+  const client = startClient(t, { ...process.env, SB_HOME_ROOT: homes });
+  const session = 'ses_job_control';
+  const meta = { 'ai.opencode/sessionID': session };
+  const started = await client.request('tools/call', {
+    name: 'sb_run',
+    arguments: { command: 'sleep 30 & wait', cwd: dir, background: true },
+    _meta: meta,
+  });
+  const info = JSON.parse(started.result.content[0].text);
+  const controlDir = path.join(homes, session, '.messagent', 'control');
+  await writeFile(path.join(controlDir, `cancel-${info.jobID}`), '');
+  const waited = await client.request('tools/call', {
+    name: 'sb_job', arguments: { action: 'wait', jobID: info.jobID, waitMs: 4000 }, _meta: meta,
+  });
+  assert.equal(JSON.parse(waited.result.content[0].text).status, 'killed');
+  const after = JSON.parse(await readFile(path.join(homes, session, '.messagent', 'jobs', `${info.jobID}.json`), 'utf8'));
+  assert.equal(after.consumed, true);
+  await client.close();
+});
+
 test('sb_job kill terminates a background job', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'sb-job-kill-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

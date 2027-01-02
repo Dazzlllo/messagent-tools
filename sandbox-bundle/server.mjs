@@ -12,10 +12,11 @@
 // with nothing but the standard library. `npm install` inside the userland would otherwise be a prerequisite for the
 // sandbox that exists to run `npm install`.
 import { spawn } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, appendFileSync, mkdirSync, chmodSync, renameSync, rmSync, existsSync, unlinkSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { open, writeFile, mkdir, readdir, stat, readFile, unlink } from 'node:fs/promises';
 import process from 'node:process';
+import { join } from 'node:path';
 import readline from 'node:readline';
 
 const SERVER = { name: 'linux-sandbox', version: '2026.1' };
@@ -334,6 +335,167 @@ function sessionId(meta) {
   return typeof id === 'string' && SESSION_ID.test(id) ? id : '';
 }
 
+/**
+ * The host-visible job directory. The app reads status/output from the per-session homes bind; the daemon watches
+ * the same files. The control subdirectory is world-writable inside the app-private home so the app can request a
+ * kill without a second RPC channel. Nothing here is exposed to the model except through sb_job.
+ */
+function jobPaths(home) {
+  if (!home) return null;
+  const base = join(home, '.messagent');
+  return { base, jobs: join(base, 'jobs'), control: join(base, 'control') };
+}
+
+function ensureJobPaths(home) {
+  const paths = jobPaths(home);
+  if (!paths) return null;
+  mkdirSync(paths.jobs, { recursive: true, mode: 0o755 });
+  mkdirSync(paths.control, { recursive: true, mode: 0o777 });
+  try {
+    chmodSync(paths.control, 0o777);
+  } catch {
+    // proot/chroot may refuse chmod through a bind; the directory still exists.
+  }
+  return paths;
+}
+
+function jobStatusPayload(job) {
+  return {
+    jobID: job.id,
+    sessionID: job.sessionID,
+    status: job.status,
+    exitCode: job.exitCode,
+    startedAt: job.startedAt,
+    endedAt: job.endedAt || null,
+    consumed: job.consumed === true,
+    lockKey: job.lockKey || '',
+    command: job.command,
+    limits: job.limits || null,
+  };
+}
+
+function writeJobStatus(job) {
+  if (!job.home) return;
+  try {
+    const paths = ensureJobPaths(job.home);
+    if (!paths) return;
+    const file = join(paths.jobs, `${job.id}.json`);
+    const tmp = `${file}.tmp-${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(jobStatusPayload(job), null, 2), { mode: 0o644 });
+    renameSync(tmp, file);
+  } catch {
+    // A page/daemon status file is observability; failing it must never fail the command or the MCP response.
+  }
+}
+
+function initJobOutput(job) {
+  if (!job.home) return;
+  try {
+    const paths = ensureJobPaths(job.home);
+    if (!paths) return;
+    job.outPath = join(paths.jobs, `${job.id}.out`);
+    job.errPath = join(paths.jobs, `${job.id}.err`);
+    writeFileSync(job.outPath, '', { mode: 0o644 });
+    writeFileSync(job.errPath, '', { mode: 0o644 });
+  } catch {
+    job.outPath = '';
+    job.errPath = '';
+  }
+}
+
+function appendJobOutput(job, stream, chunk) {
+  const file = stream === 'err' ? job.errPath : job.outPath;
+  const cap = stream === 'err' ? job.errLimit : job.outLimit;
+  const used = stream === 'err' ? job.errBytes : job.outBytes;
+  if (!file || used >= cap) return;
+  const take = Math.min(chunk.length, cap - used);
+  if (take <= 0) return;
+  try {
+    appendFileSync(file, chunk.subarray(0, take));
+    if (stream === 'err') job.errBytes += take;
+    else job.outBytes += take;
+  } catch {
+    // Keep the in-memory capture usable even when the page file cannot be written.
+  }
+}
+
+function removeJobFiles(job) {
+  if (!job.home) return;
+  try {
+    const paths = jobPaths(job.home);
+    if (!paths) return;
+    for (const name of [`${job.id}.json`, `${job.id}.out`, `${job.id}.err`]) {
+      try {
+        unlinkSync(join(paths.jobs, name));
+      } catch {
+        // Already absent.
+      }
+    }
+    try {
+      unlinkSync(join(paths.control, `cancel-${job.id}`));
+    } catch {
+      // No pending request.
+    }
+  } catch {
+    // Best effort.
+  }
+}
+
+function clearJobState() {
+  try {
+    for (const session of readdirSync(SESSION_HOME_ROOT)) {
+      const paths = jobPaths(join(SESSION_HOME_ROOT, session));
+      if (!paths) continue;
+      try {
+        for (const name of readdirSync(paths.jobs)) rmSync(join(paths.jobs, name), { force: true, recursive: true });
+      } catch {
+        // No job directory for this home.
+      }
+      try {
+        for (const name of readdirSync(paths.control)) {
+          if (name.startsWith('cancel-')) {
+            try {
+              unlinkSync(join(paths.control, name));
+            } catch {
+              // Already gone.
+            }
+          }
+        }
+      } catch {
+        // No control directory.
+      }
+    }
+  } catch {
+    // The homes root may not exist in a bare stdio test.
+  }
+}
+
+function markConsumed(job) {
+  if (!job || job.status === 'running' || job.consumed) return;
+  job.consumed = true;
+  writeJobStatus(job);
+}
+
+function pollJobControlFiles() {
+  for (const job of jobs.values()) {
+    if (!job.home) continue;
+    const paths = jobPaths(job.home);
+    const request = join(paths.control, `cancel-${job.id}`);
+    if (!existsSync(request)) continue;
+    try {
+      unlinkSync(request);
+    } catch {
+      // Another reader removed it; the intent is already recorded.
+    }
+    job.consumed = true;
+    if (!job.settled) {
+      job.killed = true;
+      killJob(job);
+    }
+    writeJobStatus(job);
+  }
+}
+
 function runningJobs() {
   let count = 0;
   for (const job of jobs.values()) if (job.status === 'running') count += 1;
@@ -346,6 +508,7 @@ function jobSummary(job) {
     jobID: job.id,
     status: job.status,
     exitCode: job.exitCode,
+    consumed: job.consumed === true,
     startedAt: job.startedAt,
     endedAt: job.endedAt || undefined,
     command: command.length > 160 ? `${command.slice(0, 157)}...` : command,
@@ -360,6 +523,7 @@ function pruneJobs(owner) {
   while (done.length > budget.maxRetained) {
     const oldest = done.shift();
     jobs.delete(oldest.id);
+    removeJobFiles(oldest);
   }
 }
 
@@ -381,6 +545,7 @@ function finishJob(job, code) {
   else if (job.timedOut) job.status = 'timed_out';
   else if (job.error) job.status = 'failed';
   else job.status = code === 0 ? 'completed' : 'failed';
+  writeJobStatus(job);
   releaseLock(job.lockKey, job);
   const waiters = job.waiters.splice(0);
   for (const wake of waiters) wake(job);
@@ -425,17 +590,12 @@ function startBackgroundJob(args, home, meta) {
     return { error: `build lock ${lockKey} is busy` };
   }
   const token = JOB_PREFIX + randomBytes(12).toString('hex');
-  const child = spawn('/bin/bash', ['-lc', args.command], {
-    cwd: args.cwd || process.env.SB_PROJECT || '/tmp',
-    env: { ...sessionEnv(home), PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', [JOB_ENV]: token },
-    detached: process.platform !== 'win32',
-  });
   const id = `sbj-${++jobSequence}-${randomBytes(4).toString('hex')}`;
   const job = {
     id,
     sessionID: sessionId(meta),
+    home,
     command: args.command,
-    child,
     token,
     lockKey,
     status: 'running',
@@ -446,19 +606,41 @@ function startBackgroundJob(args, home, meta) {
     timedOut: false,
     error: '',
     settled: false,
+    consumed: false,
     waiters: [],
+    limits: budget,
+    outLimit: budget.outputLimit,
+    errLimit: Math.min(budget.outputLimit, 1024 * 1024),
+    outBytes: 0,
+    errBytes: 0,
+    outPath: '',
+    errPath: '',
     out: captureBytes(budget.outputLimit),
     err: captureBytes(Math.min(budget.outputLimit, 1024 * 1024)),
   };
+  initJobOutput(job);
+  const child = spawn('/bin/bash', ['-lc', args.command], {
+    cwd: args.cwd || process.env.SB_PROJECT || '/tmp',
+    env: { ...sessionEnv(home), PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', [JOB_ENV]: token },
+    detached: process.platform !== 'win32',
+  });
+  job.child = child;
   jobs.set(id, job);
+  writeJobStatus(job);
   activeChildren.add(child);
   if (lockKey) activeLocks.set(lockKey, job);
   job.timer = setTimeout(() => {
     job.timedOut = true;
     killJob(job);
   }, budget.hardLimitMs);
-  child.stdout.on('data', (b) => job.out.append(b));
-  child.stderr.on('data', (b) => job.err.append(b));
+  child.stdout.on('data', (b) => {
+    job.out.append(b);
+    appendJobOutput(job, 'out', b);
+  });
+  child.stderr.on('data', (b) => {
+    job.err.append(b);
+    appendJobOutput(job, 'err', b);
+  });
   child.once('error', (e) => {
     job.error = e.message;
     finishJob(job, -1);
@@ -742,14 +924,18 @@ async function callTool(name, args, meta, requestId) {
         if (job.err.text()) parts.push(`[stderr]\n${job.err.text()}`);
         if (job.error) parts.push(`[error] ${job.error}`);
         const body = parts.join('\n') || '(no output)';
+        markConsumed(job);
         return textResult(`jobID: ${job.id}\nstatus: ${job.status}\nexit: ${job.exitCode ?? 'running'}\n${clamp(body, max)}`);
       }
       if (action === 'wait') {
         const waited = await waitForJob(job, args?.waitMs);
+        markConsumed(waited);
         return textResult(JSON.stringify(jobSummary(waited), null, 2));
       }
       if (action === 'kill') {
         job.killed = true;
+        job.consumed = true;
+        writeJobStatus(job);
         killJob(job);
         return textResult(`kill requested for ${job.id}; use sb_job wait to observe settlement`);
       }
@@ -945,8 +1131,12 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 // The MCP server is the only guest-side owner of these commands. A previous server may have been SIGKILLed before
-// its own cleanup, so remove every old job marker before serving new work.
+// its own cleanup, so remove every old job marker before serving new work. The page/daemon state files are scoped to
+// this server instance: no cross-restart job history is promised, and a stale running row would be a lie.
 killAllTokens();
+clearJobState();
+const controlTimer = setInterval(pollJobControlFiles, 1000);
+controlTimer.unref?.();
 for await (const line of rl) {
   const trimmed = line.trim();
   if (!trimmed) continue;

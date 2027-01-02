@@ -26,7 +26,10 @@ package managers on app storage where Android denies `link(2)`. The MCP server m
 scan `/proc/*/environ` and kill only marked descendants, which catches a `setsid` or `nohup` child that escaped its
 process group. `sb_run(background: true)` returns a job id; `sb_job` lists, reads, waits for and kills those jobs.
 The job budget (running jobs, retained completed jobs, output cap and hard wall time) is derived from the guest's
-available memory when a job is admitted, not fixed across phones. Ordinary foreground timeouts still kill; normal
+available memory when a job is admitted, not fixed across phones. Each background job also writes
+`homes/<session>/.messagent/jobs/<jobID>.json|.out|.err` for the app page and the daemon; the app's per-session
+`Sandbox jobs` page can Kill through a cancel request file, and the daemon can wake the owning session with a
+synthetic OpenCode notice. Status files are scoped to this server instance (no cross-restart history). Ordinary foreground timeouts still kill; normal
 command/job completion kills remaining token descendants, including build daemons. A stable `lockKey` on `sb_run`
 rejects a second live job with the same key; it is a fallback for the project's own `flock` lock. The chroot launcher
 has no `--kill-on-exit`: it scans `/proc/*/root` at startup and after the server exits and stops processes rooted in
@@ -60,7 +63,7 @@ guest left root-owned files.
 ## Build and install
 
 ```sh
-sandbox-bundle/build.sh 2027.9                     # → sandbox-bundle/dist/linux-sandbox-2027.9.tar.gz
+sandbox-bundle/build.sh 2027.10                     # → sandbox-bundle/dist/linux-sandbox-2027.10.tar.gz
 # on the phone (or through the app's Sandbox screen → Install a bundle):
 messagentd -root <files>/opencode -sandbox-install <unpacked bundle dir>
 ```
