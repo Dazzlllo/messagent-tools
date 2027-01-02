@@ -509,6 +509,7 @@ test('a background job exposes status/output files and wait marks it consumed', 
   });
   const info = JSON.parse(started.result.content[0].text);
   const jobsDir = path.join(homes, session, '.messagent', 'jobs');
+  assert.equal((await stat(path.join(homes, session))).mode & 0o777, 0o755);
   const statusFile = path.join(jobsDir, `${info.jobID}.json`);
   const initial = JSON.parse(await readFile(statusFile, 'utf8'));
   assert.equal(initial.status, 'running');

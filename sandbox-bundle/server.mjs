@@ -349,6 +349,14 @@ function jobPaths(home) {
 function ensureJobPaths(home) {
   const paths = jobPaths(home);
   if (!paths) return null;
+  // chroot creates session homes as root with mode 0700, but the App and daemon run as the app uid and must read
+  // the job files. The homes store itself is app-private; making the session home traversable adds no cross-app
+  // access and lets the page and the synthetic-wake watcher see the same files as the model.
+  try {
+    chmodSync(home, 0o755);
+  } catch {
+    // proot already runs as the app uid; a refused chmod is harmless there.
+  }
   mkdirSync(paths.jobs, { recursive: true, mode: 0o755 });
   mkdirSync(paths.control, { recursive: true, mode: 0o777 });
   try {
