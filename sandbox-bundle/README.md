@@ -26,7 +26,8 @@ package managers on app storage where Android denies `link(2)`. The MCP server m
 scan `/proc/*/environ` and kill only marked descendants, which catches a `setsid` or `nohup` child that escaped its
 process group. `sb_run(background: true)` returns a job id; `sb_job` lists, reads, waits for and kills those jobs.
 The job budget (running jobs, retained completed jobs, output cap and hard wall time) is derived from the guest's
-available memory when a job is admitted, not fixed across phones. Each background job also writes
+available memory when a job is admitted, not fixed across phones. Running concurrency reserves about 1.5 GiB per
+job, and each status document carries the job's current RSS for the page (observability, not a hard memory limit). Each background job also writes
 `homes/<session>/.messagent/jobs/<jobID>.json|.out|.err` for the app page and the daemon; the app's per-session
 `Sandbox jobs` page can Kill through a cancel request file, and the daemon can wake the owning session with a
 synthetic OpenCode notice. Status files are scoped to this server instance (no cross-restart history). Ordinary foreground timeouts still kill; normal
@@ -63,7 +64,7 @@ guest left root-owned files.
 ## Build and install
 
 ```sh
-sandbox-bundle/build.sh 2027.11                     # → sandbox-bundle/dist/linux-sandbox-2027.11.tar.gz
+sandbox-bundle/build.sh 2027.12                     # → sandbox-bundle/dist/linux-sandbox-2027.12.tar.gz
 # on the phone (or through the app's Sandbox screen → Install a bundle):
 messagentd -root <files>/opencode -sandbox-install <unpacked bundle dir>
 ```

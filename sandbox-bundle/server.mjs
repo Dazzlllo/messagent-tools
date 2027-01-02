@@ -229,6 +229,50 @@ function killToken(token) {
   }
 }
 
+/** Current resident memory of one process, or 0 when it exited or /proc is restricted. */
+function rssBytesForPid(pid) {
+  try {
+    const status = readFileSync(`/proc/${pid}/status`, 'utf8');
+    const match = /^VmRSS:\s+(\d+)\s+kB/m.exec(status);
+    return match ? Number(match[1]) * 1024 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Sum RSS for every descendant carrying this job token. Shared pages can be counted more than once; this is an
+ * observability number for the page, not an enforced memory limit. */
+function tokenRssBytes(token) {
+  if (!token) return 0;
+  let entries;
+  try {
+    entries = readdirSync('/proc');
+  } catch {
+    return 0;
+  }
+  let total = 0;
+  for (const entry of entries) {
+    if (!/^[0-9]+$/.test(entry)) continue;
+    if (Number(entry) === process.pid) continue;
+    const env = procEnviron(entry);
+    if (env === null || !env.includes(`${JOB_ENV}=${token}`)) continue;
+    total += rssBytesForPid(entry);
+  }
+  return total;
+}
+
+/** Poll resident memory for running jobs and publish it in the same status document the page already reads. */
+function pollJobMemory() {
+  for (const job of jobs.values()) {
+    if (job.status !== 'running' || !job.home) continue;
+    const rss = tokenRssBytes(job.token);
+    if (rss !== job.rssBytes) {
+      job.rssBytes = rss;
+      writeJobStatus(job);
+    }
+  }
+}
+
 /** Kill every job token this server (or a dead predecessor) left behind. Used at startup and shutdown. */
 function killAllTokens() {
   let entries;
@@ -323,7 +367,7 @@ function jobBudget() {
   }
   const override = Number(process.env.SB_JOB_MEM_AVAILABLE_MB);
   if (Number.isFinite(override) && override > 0) availableMiB = override;
-  const maxRunning = clampNumber(Math.floor(availableMiB / 768), 1, 4);
+  const maxRunning = clampNumber(Math.floor(availableMiB / 1536), 1, 4);
   const maxRetained = clampNumber(maxRunning * 2, 4, 8);
   const outputLimit = clampNumber(Math.floor(availableMiB * 1024), 512 * 1024, 4 * 1024 * 1024);
   const hardLimitMs = clampNumber(Math.floor(availableMiB / 512) * 5 * 60 * 1000, 10 * 60 * 1000, 60 * 60 * 1000);
@@ -376,6 +420,7 @@ function jobStatusPayload(job) {
     startedAt: job.startedAt,
     endedAt: job.endedAt || null,
     consumed: job.consumed === true,
+    rssBytes: job.rssBytes || 0,
     lockKey: job.lockKey || '',
     command: job.command,
     limits: job.limits || null,
@@ -517,6 +562,7 @@ function jobSummary(job) {
     status: job.status,
     exitCode: job.exitCode,
     consumed: job.consumed === true,
+    rssBytes: job.rssBytes || 0,
     startedAt: job.startedAt,
     endedAt: job.endedAt || undefined,
     command: command.length > 160 ? `${command.slice(0, 157)}...` : command,
@@ -615,6 +661,7 @@ function startBackgroundJob(args, home, meta) {
     error: '',
     settled: false,
     consumed: false,
+    rssBytes: 0,
     waiters: [],
     limits: budget,
     outLimit: budget.outputLimit,
@@ -1143,7 +1190,10 @@ const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity 
 // this server instance: no cross-restart job history is promised, and a stale running row would be a lie.
 killAllTokens();
 clearJobState();
-const controlTimer = setInterval(pollJobControlFiles, 1000);
+const controlTimer = setInterval(() => {
+  pollJobControlFiles();
+  pollJobMemory();
+}, 1000);
 controlTimer.unref?.();
 for await (const line of rl) {
   const trimmed = line.trim();

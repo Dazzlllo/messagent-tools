@@ -514,6 +514,7 @@ test('a background job exposes status/output files and wait marks it consumed', 
   const initial = JSON.parse(await readFile(statusFile, 'utf8'));
   assert.equal(initial.status, 'running');
   assert.equal(initial.consumed, false);
+  assert.equal(typeof initial.rssBytes, 'number');
   const waited = await client.request('tools/call', {
     name: 'sb_job', arguments: { action: 'wait', jobID: info.jobID, waitMs: 3000 }, _meta: meta,
   });
@@ -585,6 +586,22 @@ test('a background build lock rejects a second job until the first settles', asy
   });
   assert.equal(third.result.isError, false);
   await client.request('tools/call', { name: 'sb_job', arguments: { action: 'kill', jobID: JSON.parse(third.result.content[0].text).jobID } });
+  await client.close();
+});
+
+test('the job budget reserves one and a half GiB per running job', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-job-budget-RSS-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const client = startClient(t, { ...process.env, SB_JOB_MEM_AVAILABLE_MB: '3072' });
+  const started = await client.request('tools/call', {
+    name: 'sb_run', arguments: { command: 'sleep 0.2', cwd: dir, background: true },
+  });
+  const info = JSON.parse(started.result.content[0].text);
+  assert.equal(info.limits.maxRunning, 2);
+  assert.equal(info.limits.maxRetained, 4);
+  assert.equal(info.limits.outputLimit, 3 * 1024 * 1024);
+  assert.equal(info.limits.hardLimitMs, 30 * 60 * 1000);
+  await client.request('tools/call', { name: 'sb_job', arguments: { action: 'kill', jobID: info.jobID } });
   await client.close();
 });
 
