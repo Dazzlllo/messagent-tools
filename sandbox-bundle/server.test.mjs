@@ -393,6 +393,60 @@ test('a timed-out command kills its whole process group promptly', async (t) => 
   await client.close();
 });
 
+test('a timed-out setsid child is killed by its job token', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-setsid-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pidFile = path.join(dir, 'setsid.pid');
+  const client = startClient(t);
+  const reply = await client.request('tools/call', {
+    name: 'sb_run',
+    arguments: { command: `setsid sh -c 'echo $$ > ${pidFile}; exec sleep 30'`, cwd: dir, timeoutMs: 500 },
+  });
+  assert.equal(reply.result.isError, true);
+  assert.match(reply.result.content[0].text, /timed out/);
+  const pid = Number(await readFile(pidFile, 'utf8'));
+  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch {} });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  await client.close();
+});
+
+test('a previous server job token is killed at the next startup', async (t) => {
+  const stale = spawn('sleep', ['30'], {
+    detached: true,
+    env: { ...process.env, SB_JOB_TOKEN: 'sbjob-stale-before-start' },
+  });
+  stale.unref();
+  t.after(() => { try { process.kill(stale.pid, 'SIGKILL'); } catch {} });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const client = startClient(t);
+  await client.request('initialize', { protocolVersion: '2024-11-05', capabilities: {} });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.throws(() => process.kill(stale.pid, 0), { code: 'ESRCH' });
+  await client.close();
+});
+
+test('an MCP cancellation kills the setsid job token', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-cancel-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pidFile = path.join(dir, 'cancel.pid');
+  const client = startClient(t);
+  const request = client.request('tools/call', {
+    name: 'sb_run',
+    arguments: { command: `setsid sh -c 'echo $$ > ${pidFile}; exec sleep 30'`, cwd: dir, timeoutMs: 30000 },
+  }, 9001);
+  for (let i = 0; i < 100; i += 1) {
+    try { await stat(pidFile); break; } catch { await new Promise((resolve) => setTimeout(resolve, 50)); }
+  }
+  const pid = Number(await readFile(pidFile, 'utf8'));
+  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch {} });
+  client.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 9001 } });
+  await request;
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  await client.close();
+});
+
 test('a short request is answered while a long command is still running', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'sb-concurrent-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

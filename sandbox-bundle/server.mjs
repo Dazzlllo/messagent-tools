@@ -12,6 +12,8 @@
 // with nothing but the standard library. `npm install` inside the userland would otherwise be a prerequisite for the
 // sandbox that exists to run `npm install`.
 import { spawn } from 'node:child_process';
+import { readFileSync, readdirSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { open, writeFile, mkdir, readdir, stat, readFile, unlink } from 'node:fs/promises';
 import process from 'node:process';
 import readline from 'node:readline';
@@ -28,6 +30,12 @@ const HEAD = 48 * 1024;
 const TAIL = 16 * 1024;
 const MAX_READ = 64 * 1024;
 const activeChildren = new Set();
+// Every command carries this environment marker. Setsid/nohup descendants keep inheriting it, so a timeout, a
+// cancellation, server shutdown and the next server's startup can find and kill processes that escaped the original
+// process group. The marker is deliberately per command, not per session: one job must not kill another job's build.
+const JOB_ENV = 'SB_JOB_TOKEN';
+const JOB_PREFIX = 'sbjob-';
+const jobByRequest = new Map();
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 const TOOLS = [
@@ -166,6 +174,71 @@ function isUtf8(buffer) {
   }
 }
 
+/** Read the environment of one /proc entry. A permission or disappearance failure is simply not ours. */
+function procEnviron(pid) {
+  try {
+    return readFileSync(`/proc/${pid}/environ`).toString('utf8').split('\0');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Kill every process whose environment carries one job token. This is the escape hatch for setsid/nohup: the
+ * command's process group does not include its new session, but the inherited environment still identifies it.
+ * Never use a broad pkill/java scan here; only processes explicitly marked by this server are ours.
+ */
+function killToken(token) {
+  if (!token) return;
+  let entries;
+  try {
+    entries = readdirSync('/proc');
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!/^[0-9]+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === process.pid) continue;
+    const env = procEnviron(entry);
+    if (env === null) continue;
+    if (!env.includes(`${JOB_ENV}=${token}`)) continue;
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // It exited between the read and the signal.
+    }
+  }
+}
+
+/** Kill every job token this server (or a dead predecessor) left behind. Used at startup and shutdown. */
+function killAllTokens() {
+  let entries;
+  try {
+    entries = readdirSync('/proc');
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!/^[0-9]+$/.test(entry)) continue;
+    if (Number(entry) === process.pid) continue;
+    const env = procEnviron(entry);
+    if (env === null) continue;
+    if (!env.some((item) => item.startsWith(`${JOB_ENV}=${JOB_PREFIX}`))) continue;
+    try {
+      process.kill(Number(entry), 'SIGKILL');
+    } catch {
+      // It exited between the read and the signal.
+    }
+  }
+}
+
+function killJob(job) {
+  if (!job) return;
+  killGroup(job.child);
+  killToken(job.token);
+}
+
 /** Kill a child and everything it started, not only the shell. Commands routinely spawn pipelines and background jobs. */
 function killGroup(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -211,11 +284,18 @@ function captureBytes(cap) {
 }
 
 /** Shared, bounded process runner. The caller supplies argv; no shell is involved unless it explicitly asks for bash. */
-function runProcess(program, argv, options, timeoutMs, defaultLimit, maxLimit) {
+function runProcess(program, argv, options, timeoutMs, defaultLimit, maxLimit, requestId) {
   return new Promise((resolve) => {
     const limit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, maxLimit) : defaultLimit;
-    const child = spawn(program, argv, { ...options, detached: process.platform !== 'win32' });
+    const token = JOB_PREFIX + randomBytes(12).toString('hex');
+    const child = spawn(program, argv, {
+      ...options,
+      env: { ...(options.env || process.env), [JOB_ENV]: token },
+      detached: process.platform !== 'win32',
+    });
     activeChildren.add(child);
+    const job = { child, token };
+    if (requestId !== undefined) jobByRequest.set(requestId, job);
     const out = captureBytes(4 * 1024 * 1024);
     const err = captureBytes(1024 * 1024);
     let timedOut = false;
@@ -225,11 +305,12 @@ function runProcess(program, argv, options, timeoutMs, defaultLimit, maxLimit) {
       settled = true;
       clearTimeout(timer);
       activeChildren.delete(child);
+      if (requestId !== undefined && jobByRequest.get(requestId) === job) jobByRequest.delete(requestId);
       resolve({ code, out: out.text(), err: err.text() + extraErr, timedOut });
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      killGroup(child);
+      killJob(job);
     }, limit);
     child.stdout.on('data', (b) => out.append(b));
     child.stderr.on('data', (b) => err.append(b));
@@ -268,11 +349,11 @@ async function ensureSessionHome(home) {
   await mkdir(`${home}/.local/state`, { recursive: true, mode: 0o700 });
 }
 
-function runCommand({ command, cwd, timeoutMs }, home) {
+function runCommand({ command, cwd, timeoutMs }, home, requestId) {
   return runProcess('/bin/bash', ['-lc', command], {
     cwd: cwd || process.env.SB_PROJECT || '/tmp',
     env: { ...sessionEnv(home), PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' },
-  }, timeoutMs, 120000, 30 * 60 * 1000);
+  }, timeoutMs, 120000, 30 * 60 * 1000, requestId);
 }
 
 /** Run an argv without a shell: package names are data, never syntax. */
@@ -414,14 +495,14 @@ async function removeRootfsMetadata() {
   }
 }
 
-async function callTool(name, args, meta) {
+async function callTool(name, args, meta, requestId) {
   const home = sessionHome(meta);
   await ensureSessionHome(home);
   switch (name) {
     case 'sb_run': {
       if (typeof args?.command !== 'string' || args.command === '') return textResult('command must be a non-empty string', true);
       if (args.cwd !== undefined && typeof args.cwd !== 'string') return textResult('cwd must be a string', true);
-      const r = await runCommand(args, home);
+      const r = await runCommand(args, home, requestId);
       const parts = [];
       if (r.out) parts.push(r.out);
       if (r.err) parts.push(`[stderr]\n${r.err}`);
@@ -594,7 +675,7 @@ async function handle(msg) {
     case 'tools/call': {
       const name = params?.name;
       try {
-        return reply(id, await callTool(name, params?.arguments || {}, params?._meta));
+        return reply(id, await callTool(name, params?.arguments || {}, params?._meta, msg.id));
       } catch (e) {
         // A tool that throws is a tool result, not a protocol error: the model should see the message and retry.
         return reply(id, textResult(`${e && e.message ? e.message : String(e)}`, true));
@@ -608,6 +689,7 @@ async function handle(msg) {
 
 function stopChildren() {
   for (const child of activeChildren) killGroup(child);
+  killAllTokens();
 }
 
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
@@ -618,6 +700,9 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+// The MCP server is the only guest-side owner of these commands. A previous server may have been SIGKILLed before
+// its own cleanup, so remove every old job marker before serving new work.
+killAllTokens();
 for await (const line of rl) {
   const trimmed = line.trim();
   if (!trimmed) continue;
@@ -626,6 +711,11 @@ for await (const line of rl) {
     msg = JSON.parse(trimmed);
   } catch {
     reply(null, null, { code: -32700, message: 'parse error' });
+    continue;
+  }
+  if (msg.method === 'notifications/cancelled') {
+    const job = jobByRequest.get(msg.params?.requestId);
+    if (job) killJob(job);
     continue;
   }
   // Long commands stay in flight while ping, reads and other calls are served. JSON-RPC replies are matched by id, so

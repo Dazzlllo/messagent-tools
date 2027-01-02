@@ -75,6 +75,23 @@ normalize_workspace() {
     || echo "root-inner: could not restore the SELinux labels of ${SB_WORKSPACE}" >&2
 }
 
+# proot has --kill-on-exit. chroot has no such option, so identify every process whose root is this rootfs and
+# stop it when the server ends, and again before a new server starts. This is deliberately scoped to the rootfs
+# path: a broad pkill is known to kill unrelated hosts (for example another sshd).
+rootfs_real="$("${BIN}/readlink" -f "${SB_ROOTFS}" 2>/dev/null || printf '%s' "${SB_ROOTFS}")"
+kill_rootfs_processes() {
+  for proc in /proc/[0-9]*; do
+    pid="${proc##*/}"
+    [ "${pid}" = "$$" ] && continue
+    [ -r "${proc}/root" ] || continue
+    root="$("${BIN}/readlink" "${proc}/root" 2>/dev/null || true)"
+    [ -n "${root}" ] || continue
+    if [ "${root}" = "${rootfs_real}" ] || [ "${root}" = "${SB_ROOTFS}" ]; then
+      "${BIN}/kill" -9 "${pid}" 2>/dev/null || true
+    fi
+  done
+}
+
 unmount_all() {
   unmounted=0
   "${BIN}/umount" "${HOMES_MOUNT}" 2>/dev/null || unmounted=1
@@ -100,11 +117,14 @@ cleanup() {
     return 0
   fi
   cleanup_done=1
+  kill_rootfs_processes
   unmount_all || true
 }
 trap cleanup EXIT INT TERM
 
 mkdir -p "${WORKSPACE_MOUNT}" "${SB_HOMES}" "${HOMES_MOUNT}" "${DEV_DIR}/pts" "${SHM_MOUNT}"
+# A previous server may have been killed before it could stop its guest processes. Stop them before touching ownership.
+kill_rootfs_processes
 normalize_rootfs
 normalize_workspace
 
@@ -166,7 +186,11 @@ export SB_SERVER_CODE
 code=0
 ( cd "${WORKSPACE_MOUNT}" && "${BIN}/chroot" "${SB_ROOTFS}" /bin/sh -c 'exec /usr/local/bin/node --input-type=module -e "$SB_SERVER_CODE"' ) || code=$?
 
-# The proot backend uses --kill-on-exit; chroot has no equivalent. A package keyring initialization can leave a
+# The proot backend uses --kill-on-exit; chroot has no equivalent. The chroot server has exited, so stop every
+# remaining process whose root is this rootfs, including a build that called setsid, before any cleanup of mounts.
+kill_rootfs_processes
+
+# A package keyring initialization can leave a
 # pacman-key gpg-agent behind, so stop the one rooted at pacman's keyring before tearing down /proc and /dev.
 # Other agents (for example a user's ~/.gnupg) are not touched.
 if [ -x "${SB_ROOTFS}/usr/bin/gpgconf" ]; then
