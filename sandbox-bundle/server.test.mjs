@@ -70,7 +70,7 @@ test('initialize and tools/list follow the JSON-RPC handshake', async (t) => {
   client.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   const list = await client.request('tools/list', {});
   assert.deepEqual(list.result.tools.map((tool) => tool.name).sort(),
-    ['sb_info', 'sb_ls', 'sb_pkg', 'sb_read', 'sb_run', 'sb_write']);
+    ['sb_info', 'sb_job', 'sb_ls', 'sb_pkg', 'sb_read', 'sb_run', 'sb_write']);
   await client.close();
 });
 
@@ -400,10 +400,32 @@ test('a timed-out setsid child is killed by its job token', async (t) => {
   const client = startClient(t);
   const reply = await client.request('tools/call', {
     name: 'sb_run',
-    arguments: { command: `setsid sh -c 'echo $$ > ${pidFile}; exec sleep 30'`, cwd: dir, timeoutMs: 500 },
+    arguments: { command: `setsid sh -c 'echo $$ > ${pidFile}; exec sleep 30' & wait`, cwd: dir, timeoutMs: 500 },
   });
   assert.equal(reply.result.isError, true);
   assert.match(reply.result.content[0].text, /timed out/);
+  const pid = Number(await readFile(pidFile, 'utf8'));
+  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch {} });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  await client.close();
+});
+
+test('a successful command kills detached descendants at completion', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-success-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pidFile = path.join(dir, 'detached.pid');
+  const client = startClient(t);
+  const reply = await client.request('tools/call', {
+    name: 'sb_run',
+    arguments: {
+      command: `setsid sh -c 'echo $$ > ${pidFile}; exec sleep 30' & sleep 0.3; echo done`,
+      cwd: dir,
+      timeoutMs: 5000,
+    },
+  });
+  assert.equal(reply.result.isError, false);
+  assert.match(reply.result.content[0].text, /done/);
   const pid = Number(await readFile(pidFile, 'utf8'));
   t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch {} });
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -433,7 +455,7 @@ test('an MCP cancellation kills the setsid job token', async (t) => {
   const client = startClient(t);
   const request = client.request('tools/call', {
     name: 'sb_run',
-    arguments: { command: `setsid sh -c 'echo $$ > ${pidFile}; exec sleep 30'`, cwd: dir, timeoutMs: 30000 },
+    arguments: { command: `setsid sh -c 'echo $$ > ${pidFile}; exec sleep 30' & wait`, cwd: dir, timeoutMs: 30000 },
   }, 9001);
   for (let i = 0; i < 100; i += 1) {
     try { await stat(pidFile); break; } catch { await new Promise((resolve) => setTimeout(resolve, 50)); }
@@ -444,6 +466,117 @@ test('an MCP cancellation kills the setsid job token', async (t) => {
   await request;
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  await client.close();
+});
+
+test('a background sb_run returns a job that wait and output can collect', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-job-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const client = startClient(t);
+  const started = await client.request('tools/call', {
+    name: 'sb_run',
+    arguments: { command: 'printf hi; sleep 0.4; printf bye', cwd: dir, background: true },
+  });
+  const info = JSON.parse(started.result.content[0].text);
+  assert.match(info.jobID, /^sbj-/);
+  assert.equal(info.status, 'running');
+  const waited = await client.request('tools/call', {
+    name: 'sb_job', arguments: { action: 'wait', jobID: info.jobID, waitMs: 5000 },
+  });
+  assert.equal(JSON.parse(waited.result.content[0].text).status, 'completed');
+  const output = await client.request('tools/call', {
+    name: 'sb_job', arguments: { action: 'output', jobID: info.jobID },
+  });
+  assert.match(output.result.content[0].text, /hi.*bye/s);
+  const listed = await client.request('tools/call', {
+    name: 'sb_job', arguments: { action: 'list' },
+  });
+  assert.equal(JSON.parse(listed.result.content[0].text).jobs[0].jobID, info.jobID);
+  await client.close();
+});
+
+test('sb_job kill terminates a background job', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-job-kill-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const client = startClient(t);
+  const started = await client.request('tools/call', {
+    name: 'sb_run',
+    arguments: { command: 'sleep 30 & wait', cwd: dir, background: true },
+  });
+  const info = JSON.parse(started.result.content[0].text);
+  await client.request('tools/call', { name: 'sb_job', arguments: { action: 'kill', jobID: info.jobID } });
+  const waited = await client.request('tools/call', {
+    name: 'sb_job', arguments: { action: 'wait', jobID: info.jobID, waitMs: 3000 },
+  });
+  assert.equal(JSON.parse(waited.result.content[0].text).status, 'killed');
+  await client.close();
+});
+
+test('a background build lock rejects a second job until the first settles', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-job-lock-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const client = startClient(t);
+  const first = await client.request('tools/call', {
+    name: 'sb_run', arguments: { command: 'sleep 0.4', cwd: dir, background: true, lockKey: dir },
+  });
+  const firstInfo = JSON.parse(first.result.content[0].text);
+  const second = await client.request('tools/call', {
+    name: 'sb_run', arguments: { command: 'sleep 0.1', cwd: dir, background: true, lockKey: dir },
+  });
+  assert.equal(second.result.isError, true);
+  assert.match(second.result.content[0].text, /build lock/);
+  await client.request('tools/call', { name: 'sb_job', arguments: { action: 'wait', jobID: firstInfo.jobID, waitMs: 3000 } });
+  const third = await client.request('tools/call', {
+    name: 'sb_run', arguments: { command: 'sleep 0.1', cwd: dir, background: true, lockKey: dir },
+  });
+  assert.equal(third.result.isError, false);
+  await client.request('tools/call', { name: 'sb_job', arguments: { action: 'kill', jobID: JSON.parse(third.result.content[0].text).jobID } });
+  await client.close();
+});
+
+test('the job budget follows available memory', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-job-budget-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const client = startClient(t, { ...process.env, SB_JOB_MEM_AVAILABLE_MB: '512' });
+  const first = await client.request('tools/call', {
+    name: 'sb_run', arguments: { command: 'sleep 0.4', cwd: dir, background: true },
+  });
+  const info = JSON.parse(first.result.content[0].text);
+  assert.equal(info.limits.maxRunning, 1);
+  assert.equal(info.limits.hardLimitMs, 600000);
+  assert.equal(info.limits.outputLimit, 512 * 1024);
+  const second = await client.request('tools/call', {
+    name: 'sb_run', arguments: { command: 'sleep 0.1', cwd: dir, background: true },
+  });
+  assert.equal(second.result.isError, true);
+  assert.match(second.result.content[0].text, /job limit/);
+  await client.request('tools/call', { name: 'sb_job', arguments: { action: 'kill', jobID: info.jobID } });
+  await client.close();
+});
+
+test('a job is visible only to its session', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sb-job-owner-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const homes = path.join(dir, 'homes');
+  const client = startClient(t, { ...process.env, SB_HOME_ROOT: homes });
+  const first = await client.request('tools/call', {
+    name: 'sb_run',
+    arguments: { command: 'sleep 0.3', cwd: dir, background: true },
+    _meta: { 'ai.opencode/sessionID': 'ses_job_a' },
+  });
+  const info = JSON.parse(first.result.content[0].text);
+  const hidden = await client.request('tools/call', {
+    name: 'sb_job', arguments: { action: 'output', jobID: info.jobID },
+    _meta: { 'ai.opencode/sessionID': 'ses_job_b' },
+  });
+  assert.equal(hidden.result.isError, true);
+  assert.match(hidden.result.content[0].text, /not found/);
+  const listed = await client.request('tools/call', {
+    name: 'sb_job', arguments: { action: 'list' },
+    _meta: { 'ai.opencode/sessionID': 'ses_job_b' },
+  });
+  assert.equal(JSON.parse(listed.result.content[0].text).jobs.length, 0);
+  await client.request('tools/call', { name: 'sb_job', arguments: { action: 'kill', jobID: info.jobID }, _meta: { 'ai.opencode/sessionID': 'ses_job_a' } });
   await client.close();
 });
 

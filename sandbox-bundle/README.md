@@ -24,9 +24,13 @@ fake uid 0 (`-0`) and `--kill-on-exit` while the host stays the app uid; `--link
 package managers on app storage where Android denies `link(2)`. The MCP server marks every command with an
 `SB_JOB_TOKEN` environment variable: a timeout, an MCP cancellation, server shutdown and the next server's startup
 scan `/proc/*/environ` and kill only marked descendants, which catches a `setsid` or `nohup` child that escaped its
-process group. The chroot launcher has no `--kill-on-exit`: it scans `/proc/*/root` at startup and after the server
-exits and stops processes rooted in that rootfs, without a host-wide `pkill`. Normal command completion does not
-stop tool daemons; they are cleaned when the server shuts down or a new server starts. This lets `sb_pkg` pass a package manager's
+process group. `sb_run(background: true)` returns a job id; `sb_job` lists, reads, waits for and kills those jobs.
+The job budget (running jobs, retained completed jobs, output cap and hard wall time) is derived from the guest's
+available memory when a job is admitted, not fixed across phones. Ordinary foreground timeouts still kill; normal
+command/job completion kills remaining token descendants, including build daemons. A stable `lockKey` on `sb_run`
+rejects a second live job with the same key; it is a fallback for the project's own `flock` lock. The chroot launcher
+has no `--kill-on-exit`: it scans `/proc/*/root` at startup and after the server exits and stops processes rooted in
+that rootfs, without a host-wide `pkill`. This lets `sb_pkg` pass a package manager's
 root check without adding capabilities. A glibc-changing `sb_pkg` transaction removes `/etc/messagent/rootfs.json` and appends a `RootFS warning:` block; the App shows it as a warning, not a failed turn. The first `sb_pkg` install initializes pacman's missing keyring and runs a full
 `pacman -Syu` transaction with the requested targets; it never performs an unsupported Arch partial upgrade. Apt
 install/upgrade transactions refresh with `apt-get update` first; `sb_pkg upgrade` runs `full-upgrade` for Debian and
@@ -56,7 +60,7 @@ guest left root-owned files.
 ## Build and install
 
 ```sh
-sandbox-bundle/build.sh 2027.8                     # → sandbox-bundle/dist/linux-sandbox-2027.8.tar.gz
+sandbox-bundle/build.sh 2027.9                     # → sandbox-bundle/dist/linux-sandbox-2027.9.tar.gz
 # on the phone (or through the app's Sandbox screen → Install a bundle):
 messagentd -root <files>/opencode -sandbox-install <unpacked bundle dir>
 ```

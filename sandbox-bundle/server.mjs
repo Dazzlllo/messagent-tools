@@ -36,75 +36,92 @@ const activeChildren = new Set();
 const JOB_ENV = 'SB_JOB_TOKEN';
 const JOB_PREFIX = 'sbjob-';
 const jobByRequest = new Map();
+const jobs = new Map();
+const activeLocks = new Map();
+let jobSequence = 0;
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 const TOOLS = [
   {
     name: 'sb_run',
-    // Descriptions here are prompt text, paid on every turn: one index line each, detail lives in skill `sandbox`
-    // (`tools/tool-budget.mjs` holds the budget).
-    description: 'bash -lc in the Linux userland -> exit code, stdout, stderr',
+    description: 'bash -lc; exit/stdout/stderr; cwd default /workspace',
     inputSchema: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'passed to bash -lc' },
-        cwd: { type: 'string', description: 'default /workspace' },
-        timeoutMs: { type: 'integer', description: 'default 120000' },
+        command: { type: 'string' },
+        cwd: { type: 'string' },
+        timeoutMs: { type: 'integer' },
+        background: { type: 'boolean' },
+        lockKey: { type: 'string' },
       },
       required: ['command'],
     },
   },
   {
-    name: 'sb_read',
-    description: 'read a text file (cap 64 KB, truncated)',
+    name: 'sb_job',
+    description: 'jobs: list/output/wait/kill',
     inputSchema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'absolute path inside' },
-        maxBytes: { type: 'integer', description: 'default 65536', maximum: MAX_READ },
+        action: { type: 'string', enum: ['list', 'output', 'wait', 'kill'] },
+        jobID: { type: 'string' },
+        maxBytes: { type: 'integer' },
+        waitMs: { type: 'integer' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'sb_read',
+    description: 'read text (64KB cap)',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        maxBytes: { type: 'integer' },
       },
       required: ['path'],
     },
   },
   {
     name: 'sb_write',
-    description: 'write a text file, parents created',
+    description: 'write text; parents created',
     inputSchema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'absolute path inside' },
-        content: { type: 'string', description: 'overwrites' },
-        append: { type: 'boolean', description: 'default false' },
+        path: { type: 'string' },
+        content: { type: 'string' },
+        append: { type: 'boolean' },
       },
       required: ['path', 'content'],
     },
   },
   {
     name: 'sb_ls',
-    description: 'list a directory: name, type, size',
+    description: 'list directory',
     inputSchema: {
       type: 'object',
-      properties: { path: { type: 'string', description: 'default /' } },
+      properties: { path: { type: 'string' } },
       required: [],
     },
   },
   {
     name: 'sb_pkg',
-    description: 'distro packages: list | install | remove | upgrade',
+    description: 'packages: list/install/remove/upgrade',
     inputSchema: {
       type: 'object',
       properties: {
-        manager: { type: 'string', enum: ['pacman', 'apt'], description: 'default: rootfs package manager' },
-        action: { type: 'string', enum: ['list', 'install', 'remove', 'upgrade'], description: 'default list' },
-        names: { type: 'array', items: { type: 'string' }, description: 'for install/remove' },
-        timeoutMs: { type: 'integer', description: 'default 600000' },
+        manager: { type: 'string', enum: ['pacman', 'apt'] },
+        action: { type: 'string', enum: ['list', 'install', 'remove', 'upgrade'] },
+        names: { type: 'array', items: { type: 'string' } },
+        timeoutMs: { type: 'integer' },
       },
       required: ['action'],
     },
   },
   {
     name: 'sb_info',
-    description: 'sandbox facts: rootfs, distro, tools, toolchain',
+    description: 'sandbox facts',
     inputSchema: { type: 'object', properties: {}, required: [] },
   },
 ];
@@ -283,6 +300,177 @@ function captureBytes(cap) {
   };
 }
 
+/** Clamp a numeric value without letting NaN through. */
+function clampNumber(value, min, max) {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, value));
+}
+
+/**
+ * Memory-derived job budget. The server runs on a phone shared with Android, so a fixed "four jobs" or "one hour" is
+ * wrong on both a small and a large device. Limit background concurrency, retained output, output bytes and the hard
+ * wall time from the memory actually available when a job is admitted. The test hook is explicit; production uses
+ * /proc/meminfo inside the guest (proot binds it, chroot mounts it when available).
+ */
+function jobBudget() {
+  let availableMiB = 2048;
+  try {
+    const match = /^MemAvailable:\s+(\d+)\s+kB/m.exec(readFileSync('/proc/meminfo', 'utf8'));
+    if (match) availableMiB = Number(match[1]) / 1024;
+  } catch {
+    // Keep the conservative fallback.
+  }
+  const override = Number(process.env.SB_JOB_MEM_AVAILABLE_MB);
+  if (Number.isFinite(override) && override > 0) availableMiB = override;
+  const maxRunning = clampNumber(Math.floor(availableMiB / 768), 1, 4);
+  const maxRetained = clampNumber(maxRunning * 2, 4, 8);
+  const outputLimit = clampNumber(Math.floor(availableMiB * 1024), 512 * 1024, 4 * 1024 * 1024);
+  const hardLimitMs = clampNumber(Math.floor(availableMiB / 512) * 5 * 60 * 1000, 10 * 60 * 1000, 60 * 60 * 1000);
+  return { availableMiB: Math.round(availableMiB), maxRunning, maxRetained, outputLimit, hardLimitMs };
+}
+
+function sessionId(meta) {
+  const id = meta?.['ai.opencode/sessionID'];
+  return typeof id === 'string' && SESSION_ID.test(id) ? id : '';
+}
+
+function runningJobs() {
+  let count = 0;
+  for (const job of jobs.values()) if (job.status === 'running') count += 1;
+  return count;
+}
+
+function jobSummary(job) {
+  const command = String(job.command || '');
+  return {
+    jobID: job.id,
+    status: job.status,
+    exitCode: job.exitCode,
+    startedAt: job.startedAt,
+    endedAt: job.endedAt || undefined,
+    command: command.length > 160 ? `${command.slice(0, 157)}...` : command,
+  };
+}
+
+function pruneJobs(owner) {
+  const budget = jobBudget();
+  const done = [...jobs.values()]
+    .filter((job) => job.sessionID === owner && job.status !== 'running')
+    .sort((a, b) => a.startedAt - b.startedAt);
+  while (done.length > budget.maxRetained) {
+    const oldest = done.shift();
+    jobs.delete(oldest.id);
+  }
+}
+
+function releaseLock(lockKey, holder) {
+  if (lockKey && activeLocks.get(lockKey) === holder) activeLocks.delete(lockKey);
+}
+
+function finishJob(job, code) {
+  if (job.settled) return;
+  job.settled = true;
+  clearTimeout(job.timer);
+  activeChildren.delete(job.child);
+  // Clean every descendant that inherited this job's token, including a setsid/nohup child. This is deliberately
+  // also done after a normal shell exit: the explicit background API is the only way to keep work after a call.
+  killToken(job.token);
+  job.endedAt = Date.now();
+  job.exitCode = code;
+  if (job.killed) job.status = 'killed';
+  else if (job.timedOut) job.status = 'timed_out';
+  else if (job.error) job.status = 'failed';
+  else job.status = code === 0 ? 'completed' : 'failed';
+  releaseLock(job.lockKey, job);
+  const waiters = job.waiters.splice(0);
+  for (const wake of waiters) wake(job);
+  pruneJobs(job.sessionID);
+}
+
+function waitForJob(job, waitMs) {
+  if (job.status !== 'running') return Promise.resolve(job);
+  const ms = Number.isFinite(waitMs) && waitMs > 0 ? Math.min(waitMs, 30 * 60 * 1000) : 30000;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(job);
+    };
+    const timer = setTimeout(() => {
+      const index = job.waiters.indexOf(finish);
+      if (index >= 0) job.waiters.splice(index, 1);
+      finish();
+    }, ms);
+    job.waiters.push(finish);
+  });
+}
+
+function getOwnedJob(meta, jobID) {
+  if (typeof jobID !== 'string' || jobID === '') return undefined;
+  const job = jobs.get(jobID);
+  if (!job) return undefined;
+  if (job.sessionID !== sessionId(meta)) return undefined;
+  return job;
+}
+
+function startBackgroundJob(args, home, meta) {
+  const budget = jobBudget();
+  if (runningJobs() >= budget.maxRunning) {
+    return { error: `background job limit reached (${budget.maxRunning} running, memory ${budget.availableMiB} MiB)` };
+  }
+  const lockKey = typeof args.lockKey === 'string' ? args.lockKey.trim() : '';
+  if (lockKey && activeLocks.has(lockKey)) {
+    return { error: `build lock ${lockKey} is busy` };
+  }
+  const token = JOB_PREFIX + randomBytes(12).toString('hex');
+  const child = spawn('/bin/bash', ['-lc', args.command], {
+    cwd: args.cwd || process.env.SB_PROJECT || '/tmp',
+    env: { ...sessionEnv(home), PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', [JOB_ENV]: token },
+    detached: process.platform !== 'win32',
+  });
+  const id = `sbj-${++jobSequence}-${randomBytes(4).toString('hex')}`;
+  const job = {
+    id,
+    sessionID: sessionId(meta),
+    command: args.command,
+    child,
+    token,
+    lockKey,
+    status: 'running',
+    exitCode: null,
+    startedAt: Date.now(),
+    endedAt: 0,
+    killed: false,
+    timedOut: false,
+    error: '',
+    settled: false,
+    waiters: [],
+    out: captureBytes(budget.outputLimit),
+    err: captureBytes(Math.min(budget.outputLimit, 1024 * 1024)),
+  };
+  jobs.set(id, job);
+  activeChildren.add(child);
+  if (lockKey) activeLocks.set(lockKey, job);
+  job.timer = setTimeout(() => {
+    job.timedOut = true;
+    killJob(job);
+  }, budget.hardLimitMs);
+  child.stdout.on('data', (b) => job.out.append(b));
+  child.stderr.on('data', (b) => job.err.append(b));
+  child.once('error', (e) => {
+    job.error = e.message;
+    finishJob(job, -1);
+  });
+  child.once('exit', () => {
+    // The shell is gone; stop any detached descendants before the stdout/stderr pipes can keep this job alive.
+    killToken(token);
+  });
+  child.once('close', (code) => finishJob(job, code ?? -1));
+  return { job };
+}
+
 /** Shared, bounded process runner. The caller supplies argv; no shell is involved unless it explicitly asks for bash. */
 function runProcess(program, argv, options, timeoutMs, defaultLimit, maxLimit, requestId) {
   return new Promise((resolve) => {
@@ -315,6 +503,11 @@ function runProcess(program, argv, options, timeoutMs, defaultLimit, maxLimit, r
     child.stdout.on('data', (b) => out.append(b));
     child.stderr.on('data', (b) => err.append(b));
     child.once('error', (e) => finish(-1, e.message));
+    child.once('exit', () => {
+      // A successful foreground command must not leave a setsid/nohup child behind. This includes build-tool
+      // daemons: the explicit background API is the only way to keep work after a call returns.
+      killToken(token);
+    });
     child.once('close', (code) => finish(code ?? -1));
   });
 }
@@ -502,14 +695,65 @@ async function callTool(name, args, meta, requestId) {
     case 'sb_run': {
       if (typeof args?.command !== 'string' || args.command === '') return textResult('command must be a non-empty string', true);
       if (args.cwd !== undefined && typeof args.cwd !== 'string') return textResult('cwd must be a string', true);
-      const r = await runCommand(args, home, requestId);
-      const parts = [];
-      if (r.out) parts.push(r.out);
-      if (r.err) parts.push(`[stderr]\n${r.err}`);
-      if (r.timedOut) parts.push('[timed out — the command was killed]');
-      const body = parts.join('\n') || '(no output)';
-      const summary = `exit ${r.code}\n${body}`;
-      return { content: [{ type: 'text', text: clamp(summary) }], isError: r.code !== 0 || r.timedOut };
+      if (args.background !== undefined && typeof args.background !== 'boolean') return textResult('background must be a boolean', true);
+      if (args.lockKey !== undefined && (typeof args.lockKey !== 'string' || args.lockKey.length > 256)) {
+        return textResult('lockKey must be a string of at most 256 characters', true);
+      }
+      const lockKey = typeof args.lockKey === 'string' ? args.lockKey.trim() : '';
+      if (args.background === true) {
+        const started = startBackgroundJob({ ...args, lockKey }, home, meta);
+        if (started.error) return textResult(started.error, true);
+        return textResult(JSON.stringify({ jobID: started.job.id, status: started.job.status, limits: jobBudget() }, null, 2));
+      }
+      let holder;
+      if (lockKey) {
+        if (activeLocks.has(lockKey)) return textResult(`build lock ${lockKey} is busy`, true);
+        holder = { id: 'foreground' };
+        activeLocks.set(lockKey, holder);
+      }
+      try {
+        const r = await runCommand(args, home, requestId);
+        const parts = [];
+        if (r.out) parts.push(r.out);
+        if (r.err) parts.push(`[stderr]\n${r.err}`);
+        if (r.timedOut) parts.push('[timed out — the command was killed]');
+        const body = parts.join('\n') || '(no output)';
+        const summary = `exit ${r.code}\n${body}`;
+        return { content: [{ type: 'text', text: clamp(summary) }], isError: r.code !== 0 || r.timedOut };
+      } finally {
+        releaseLock(lockKey, holder);
+      }
+    }
+    case 'sb_job': {
+      const action = args?.action;
+      if (!['list', 'output', 'wait', 'kill'].includes(action)) return textResult('action must be list, output, wait or kill', true);
+      if (action === 'list') {
+        const owner = sessionId(meta);
+        const own = [...jobs.values()].filter((job) => job.sessionID === owner).sort((a, b) => a.startedAt - b.startedAt);
+        return textResult(JSON.stringify({ limits: jobBudget(), running: runningJobs(), jobs: own.map(jobSummary) }, null, 2));
+      }
+      const job = getOwnedJob(meta, args?.jobID);
+      if (!job) return textResult('job not found for this session', true);
+      if (action === 'output') {
+        const requested = Number.isFinite(args.maxBytes) && args.maxBytes > 0 ? Math.floor(args.maxBytes) : 65536;
+        const max = Math.min(requested, jobBudget().outputLimit, 4 * 1024 * 1024);
+        const parts = [];
+        if (job.out.text()) parts.push(job.out.text());
+        if (job.err.text()) parts.push(`[stderr]\n${job.err.text()}`);
+        if (job.error) parts.push(`[error] ${job.error}`);
+        const body = parts.join('\n') || '(no output)';
+        return textResult(`jobID: ${job.id}\nstatus: ${job.status}\nexit: ${job.exitCode ?? 'running'}\n${clamp(body, max)}`);
+      }
+      if (action === 'wait') {
+        const waited = await waitForJob(job, args?.waitMs);
+        return textResult(JSON.stringify(jobSummary(waited), null, 2));
+      }
+      if (action === 'kill') {
+        job.killed = true;
+        killJob(job);
+        return textResult(`kill requested for ${job.id}; use sb_job wait to observe settlement`);
+      }
+      return textResult('unknown job action', true);
     }
     case 'sb_read': {
       if (typeof args?.path !== 'string' || args.path === '') return textResult('path must be a non-empty string', true);
